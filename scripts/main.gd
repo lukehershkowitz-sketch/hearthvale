@@ -199,7 +199,19 @@ func _ready() -> void:
 	_make_textures()
 	_build_world()
 	_build_ui()
-	_generate_map()
+	# Pick up where the village was left: a save chosen in the ledger, else the autosave.
+	var data: Dictionary = pending_load
+	if data.is_empty() and not start_fresh:
+		data = _read_save(0)
+	pending_load = {}
+	start_fresh = false
+	var loaded := false
+	if not data.is_empty():
+		_apply_snapshot(data)
+		loaded = true
+		entry_cell = MAP_SIZE / 2 + Vector2i(-4, 0)
+	else:
+		_generate_map()
 	timer = Timer.new()
 	timer.wait_time = TICK_SECONDS
 	timer.autostart = true
@@ -209,6 +221,9 @@ func _ready() -> void:
 	_select_tool(Tool.ROAD)
 	_set_speed(1)
 	_update_stats()
+	_refresh_buttons()
+	if loaded:
+		_toast("Welcome back to day %d" % day_num)
 
 
 # ---------------------------------------------------------------- generated textures
@@ -498,8 +513,10 @@ func _make_sprite(tex: Texture2D, region: Rect2, offset: Vector2, c: Vector2i, n
 	return s
 
 
-func _place_tree(c: Vector2i, kind: Veg) -> void:
+func _place_tree(c: Vector2i, kind: Veg, saved := {}) -> void:
 	var nudge := Vector2(rng.randi_range(-5, 5), rng.randi_range(-2, 3))
+	if saved.has("n"):
+		nudge = Vector2(saved["n"][0], saved["n"][1])
 	var tex := tex_veg if kind < Veg.BIRCH else tex_nature_b
 	var slot := kind if kind < Veg.BIRCH else kind - Veg.BIRCH
 	var shadow := 0.75
@@ -507,24 +524,29 @@ func _place_tree(c: Vector2i, kind: Veg) -> void:
 	elif kind == Veg.ROCKS: shadow = 0.8
 	var s := _make_sprite(tex, Rect2(slot * 64, 0, 64, 64), SPRITE_OFFSET, c, nudge, shadow)
 	s.flip_h = kind != Veg.PINE and rng.randf() < 0.3
+	if saved.has("f"):
+		s.flip_h = bool(saved["f"])
 	if kind not in STILL_VEG:
 		s.material = sway_material.duplicate()
 		(s.material as ShaderMaterial).set_shader_parameter("phase", rng.randf() * TAU)
 		(s.material as ShaderMaterial).set_shader_parameter("strength", 0.6 if kind == Veg.BUSH else 1.2)
-	occupants[c] = {"type": "tree", "node": s, "kind": kind}
+	occupants[c] = {"type": "tree", "node": s, "kind": kind, "nudge": nudge, "flip": s.flip_h}
 
 
-func _place_prop(c: Vector2i, kind: Prop, toward: Vector2) -> void:
-	var nudge := toward * 10.0 + Vector2(rng.randi_range(-3, 3), rng.randi_range(-2, 2))
-	var s := _make_sprite(tex_props, Rect2(kind * 32, 0, 32, 32), PROP_OFFSET, c, nudge.round(), 0.35)
-	occupants[c] = {"type": "decor", "node": s}
+func _place_prop(c: Vector2i, kind: Prop, toward: Vector2, saved := {}) -> void:
+	var nudge := (toward * 10.0 + Vector2(rng.randi_range(-3, 3), rng.randi_range(-2, 2))).round()
+	if saved.has("n"):
+		nudge = Vector2(saved["n"][0], saved["n"][1])
+	var s := _make_sprite(tex_props, Rect2(kind * 32, 0, 32, 32), PROP_OFFSET, c, nudge, 0.35)
+	occupants[c] = {"type": "decor", "node": s, "kind": kind, "nudge": nudge}
 	if kind in [Prop.TORCH, Prop.CAMPFIRE]:
 		_add_embers(s, Vector2(0, -24) if kind == Prop.TORCH else Vector2(0, -12), 4 if kind == Prop.TORCH else 8)
 	if kind in [Prop.TORCH, Prop.CAMPFIRE, Prop.LANTERN]:
 		var flame := Vector2(0, -22) if kind == Prop.TORCH else (Vector2(0, -8) if kind == Prop.CAMPFIRE else Vector2(4, -20))
 		_add_glow(s, flame, 0.7 if kind == Prop.CAMPFIRE else 0.5, "flame")
 		_add_glow(s, Vector2(0, 0), 2.2 if kind == Prop.CAMPFIRE else 1.6, "pool")
-	_pop(s)
+	if saved.is_empty():
+		_pop(s)
 
 
 func _add_embers(parent: Node2D, at: Vector2, amount: int) -> void:
@@ -624,9 +646,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		_zoom(1 if (event as InputEventMagnifyGesture).factor > 1.0 else -1)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var key := (event as InputEventKey).physical_keycode
+		if menu_panel_open():
+			if key == KEY_ESCAPE:
+				_toggle_menu()
+			return
 		if key == KEY_ESCAPE:
-			_select_tool(Tool.PAN)
-			_inspect(NONE)
+			if current_tool == Tool.PAN and info_cell == NONE:
+				_toggle_menu()
+			else:
+				_select_tool(Tool.PAN)
+				_inspect(NONE)
 		elif key == KEY_M:
 			_toggle_mute()
 		elif key == KEY_SPACE:
@@ -785,11 +814,13 @@ func _apply_tool(c: Vector2i) -> void:
 	_update_stats()
 
 
-func _add_building(c: Vector2i, kind: String, with_fx: bool) -> Dictionary:
+func _add_building(c: Vector2i, kind: String, with_fx: bool, variant := -1) -> Dictionary:
 	var d: Dictionary = BLD[kind]
 	var s: Sprite2D
 	var o := {"type": kind, "residents": 0, "workers": [], "input": 0, "output": 0, "progress": 0.0, "fields": [], "food": 0.0, "active": false,
 		"level": 1, "variant": rng.randi() % 4, "bread_t": 999, "ready": 0}
+	if variant >= 0:
+		o["variant"] = variant
 	if kind == "hut":
 		s = _make_sprite(tex_huts, Rect2(int(o["variant"]) * 64, 0, 64, 64), SPRITE_OFFSET, c, Vector2.ZERO, 1.05)
 		o["smoke"] = _make_smoke(s, SPRITE_OFFSET + Vector2(19, 0))
@@ -821,10 +852,11 @@ func _add_building(c: Vector2i, kind: String, with_fx: bool) -> Dictionary:
 		"bakery":
 			o["smoke"] = _make_smoke(s, Vector2(-14, -37))
 		"farm":
+			# A loaded farm (variant given) gets its saved fields back instead.
 			for dy in range(-1, 2):
 				for dx in range(-1, 2):
 					var n := c + Vector2i(dx, dy)
-					if n == c or not _in_map(n) or not _is_grass(n) or occupants.has(n):
+					if variant >= 0 or n == c or not _in_map(n) or not _is_grass(n) or occupants.has(n):
 						continue
 					_set_terrain(n, Tile.FIELD_SOWN)
 					field_growth[n] = rng.randf() * 4.0
@@ -883,6 +915,17 @@ func _regrow_tick() -> void:
 
 func _upgrade_house(c: Vector2i, o: Dictionary) -> void:
 	o["level"] += 1
+	_set_house_look(o)
+	var s: Sprite2D = o["node"]
+	_sfx("upgrade", -4.0)
+	_pop(s)
+	_dust(ground.map_to_local(c), Color("d2c4a8"), 24)
+	_float_text(ground.map_to_local(c) + Vector2(0, -90), HOUSE_TITLE[o["level"] - 1] + "!")
+	_toast("A home grew into a %s" % HOUSE_TITLE[o["level"] - 1].to_lower())
+
+
+## Shows a cottage or townhouse for a home of level 2 or 3.
+func _set_house_look(o: Dictionary) -> void:
 	var s: Sprite2D = o["node"]
 	var slot := int(o["variant"]) % 2 + (0 if o["level"] == 2 else 2)
 	s.texture = tex_houses
@@ -892,12 +935,7 @@ func _upgrade_house(c: Vector2i, o: Dictionary) -> void:
 	win.texture = emit_tex[tex_houses]
 	win.region_rect = s.region_rect
 	win.offset = s.offset
-	_sfx("upgrade", -4.0)
 	(o["smoke"] as CPUParticles2D).position = Vector2(-13, -55) if o["level"] == 2 else Vector2(-16, -71)
-	_pop(s)
-	_dust(ground.map_to_local(c), Color("d2c4a8"), 24)
-	_float_text(ground.map_to_local(c) + Vector2(0, -90), HOUSE_TITLE[o["level"] - 1] + "!")
-	_toast("A home grew into a %s" % HOUSE_TITLE[o["level"] - 1].to_lower())
 
 
 func _market_near(c: Vector2i) -> bool:
@@ -1090,6 +1128,17 @@ func _reroute_after_road_change() -> void:
 # ---------------------------------------------------------------- villagers
 
 func _spawn_villager(home: Vector2i) -> void:
+	var v := _make_villager(home)
+	# Newcomers walk in from the signpost if they can.
+	if entry_cell != NONE and terrain.get(entry_cell) == Tile.PATH:
+		v["at"] = entry_cell
+		v["inside"] = NONE
+		if not _walk(v, home, "arrive"):
+			v["inside"] = home
+			v["at"] = home
+
+
+func _make_villager(home: Vector2i) -> Dictionary:
 	var node := Node2D.new()
 	var spr := Sprite2D.new()
 	spr.texture = tex_villagers
@@ -1123,13 +1172,7 @@ func _spawn_villager(home: Vector2i) -> void:
 	villagers.append(v)
 	node.position = ground.map_to_local(home)
 	node.visible = false
-	# Newcomers walk in from the signpost if they can.
-	if entry_cell != NONE and terrain.get(entry_cell) == Tile.PATH:
-		v["at"] = entry_cell
-		v["inside"] = NONE
-		if not _walk(v, home, "arrive"):
-			v["inside"] = home
-			v["at"] = home
+	return v
 
 
 ## Start walking from where v is to cell dest. Returns false if there is no way.
@@ -1409,6 +1452,8 @@ func _on_tick() -> void:
 	gold += tax
 	_regrow_tick()
 	_check_unlocks()
+	if tick % AUTOSAVE_TICKS == 0:
+		_autosave()
 	_update_stats()
 	if info_cell != NONE:
 		_inspect(info_cell)
@@ -1881,6 +1926,15 @@ void fragment() {
 	mute_button.add_child(mi)
 	mi.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	sp_row.add_child(mute_button)
+	var menu_b := Button.new()
+	menu_b.focus_mode = Control.FOCUS_NONE
+	menu_b.custom_minimum_size = Vector2(44, 36)
+	menu_b.tooltip_text = "Village ledger: save and load (Esc)"
+	menu_b.pressed.connect(_toggle_menu)
+	var bi := _icon(10, 32)
+	menu_b.add_child(bi)
+	bi.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sp_row.add_child(menu_b)
 
 	# Right: the inspect panel.
 	info_panel = PanelContainer.new()
@@ -1964,6 +2018,7 @@ void fragment() {
 	lbl_toast.add_theme_color_override("font_outline_color", C_OUTLINE)
 	lbl_toast.add_theme_constant_override("outline_size", 8)
 	lbl_toast.modulate.a = 0.0
+	_build_menu(root)
 	root.add_child(lbl_toast)
 
 
@@ -2117,3 +2172,381 @@ func _toast(text: String) -> void:
 	lbl_toast.text = text
 	toast_time = 2.0
 	lbl_toast.modulate.a = 1.0
+
+
+# ---------------------------------------------------------------- save and load
+
+const SAVE_VERSION := 1
+const SAVE_FILES := ["autosave.json", "slot1.json", "slot2.json", "slot3.json"]
+const SLOT_NAMES := ["Autosave", "Slot 1", "Slot 2", "Slot 3"]
+const AUTOSAVE_TICKS := 60
+
+## Survives a scene reload: what to load next, or that a fresh valley was asked for.
+static var pending_load := {}
+static var start_fresh := false
+## Where saves go; the tests point this at a folder of their own.
+static var save_dir := "user://"
+
+
+func _save_path(slot: int) -> String:
+	return save_dir + SAVE_FILES[slot]
+
+
+func _cell(c: Vector2i) -> Array:
+	return [c.x, c.y]
+
+
+func _vec(a) -> Vector2i:
+	return Vector2i(int(a[0]), int(a[1]))
+
+
+## Everything needed to rebuild the village, as plain JSON-friendly data.
+func _snapshot() -> Dictionary:
+	var ter := PackedByteArray()
+	for y in MAP_SIZE.y:
+		for x in MAP_SIZE.x:
+			ter.append(int(terrain.get(Vector2i(x, y), Tile.GRASS)))
+	var objs: Array = []
+	for c in occupants:
+		var o: Dictionary = occupants[c]
+		var e := {"c": _cell(c), "t": o["type"]}
+		match o["type"]:
+			"tree":
+				e["k"] = o["kind"]
+				e["n"] = [o["nudge"].x, o["nudge"].y]
+				e["f"] = o["flip"]
+			"decor":
+				e["k"] = o["kind"]
+				e["n"] = [o["nudge"].x, o["nudge"].y]
+			_:
+				for key in ["variant", "level", "input", "output", "progress", "food", "bread_t", "ready"]:
+					e[key] = o[key]
+				e["sail_t"] = o.get("sail_t", 0.0)
+				e["fields"] = o["fields"].map(_cell)
+		objs.append(e)
+	var vs: Array = []
+	for v in villagers:
+		vs.append({
+			"home": _cell(v["home"]), "job": _cell(v["job"]), "outfit": v["outfit"],
+			"state": v["state"], "inside": _cell(v["inside"]), "at": _cell(v["at"]), "dest": _cell(v["dest"]),
+			"path": v["path"].map(_cell), "purpose": v["purpose"], "carry": v["carry"], "carry_n": v["carry_n"],
+			"timer": v["timer"], "shift": v["shift"], "deliveries": v["deliveries"],
+			"jit": [v["jit"].x, v["jit"].y], "phase": v["phase"], "back": v["back"],
+			"pos": [v["node"].position.x, v["node"].position.y],
+		})
+	var growth: Array = []
+	for f in field_growth:
+		growth.append([f.x, f.y, field_growth[f]])
+	var rg: Array = []
+	for n in regrow:
+		rg.append([n.x, n.y, regrow[n]])
+	return {
+		"version": SAVE_VERSION,
+		"meta": {"day": day_num, "pop": population(), "gold": int(gold), "time": int(Time.get_unix_time_from_system())},
+		"terrain": Marshalls.raw_to_base64(ter),
+		"objects": objs, "villagers": vs, "growth": growth, "regrow": rg,
+		"stock": stock, "gold": gold, "tick": tick, "day_num": day_num, "day_time": day_time,
+		"unlocked": unlocked.keys(), "decor_index": decor_index, "store_warned": store_warned,
+		"cam": [cam.position.x, cam.position.y], "zoom": zoom_index, "speed": speed,
+		"rng": str(rng.state),
+	}
+
+
+## Rebuilds the village from a snapshot, on an empty world.
+func _apply_snapshot(d: Dictionary) -> void:
+	var ter := Marshalls.base64_to_raw(d["terrain"])
+	for y in MAP_SIZE.y:
+		for x in MAP_SIZE.x:
+			_set_terrain(Vector2i(x, y), ter[y * MAP_SIZE.x + x] as Tile)
+	for e in d["objects"]:
+		var c := _vec(e["c"])
+		match String(e["t"]):
+			"tree":
+				_place_tree(c, int(e["k"]) as Veg, e)
+			"decor":
+				_place_prop(c, int(e["k"]) as Prop, Vector2.ZERO, e)
+			var kind:
+				if not BLD.has(kind):
+					continue
+				var o := _add_building(c, kind, false, int(e["variant"]))
+				for key in ["level", "input", "output", "bread_t", "ready"]:
+					o[key] = int(e[key])
+				for key in ["progress", "food"]:
+					o[key] = float(e[key])
+				if o.has("sail_t"):
+					o["sail_t"] = float(e.get("sail_t", 0.0))
+				for f in e["fields"]:
+					var fc := _vec(f)
+					o["fields"].append(fc)
+					field_owner[fc] = c
+				if kind == "hut" and o["level"] > 1:
+					_set_house_look(o)
+	for g in d["growth"]:
+		field_growth[Vector2i(int(g[0]), int(g[1]))] = float(g[2])
+	for r in d["regrow"]:
+		regrow[Vector2i(int(r[0]), int(r[1]))] = int(r[2])
+	for sv in d["villagers"]:
+		var v := _make_villager(_vec(sv["home"]))
+		for key in ["job", "inside", "at", "dest"]:
+			v[key] = _vec(sv[key])
+		v["path"] = sv["path"].map(_vec)
+		for key in ["outfit", "timer", "shift", "deliveries"]:
+			v[key] = int(sv[key])
+		v["state"] = String(sv["state"])
+		v["purpose"] = String(sv["purpose"])
+		v["phase"] = float(sv["phase"])
+		v["back"] = bool(sv["back"])
+		v["jit"] = Vector2(sv["jit"][0], sv["jit"][1])
+		_set_carry(v, String(sv["carry"]), int(sv["carry_n"]))
+		v["node"].position = Vector2(sv["pos"][0], sv["pos"][1])
+		v["node"].visible = v["state"] == "walk"
+		var j: Vector2i = v["job"]
+		if j != NONE:
+			if occupants.has(j) and BLD.has(occupants[j]["type"]):
+				occupants[j]["workers"].append(v)
+			else:
+				_drop_job(v)
+	for c in occupants:
+		var o: Dictionary = occupants[c]
+		if o["type"] == "hut":
+			o["residents"] = villagers.filter(func(v): return v["home"] == c).size()
+			(o["smoke"] as CPUParticles2D).emitting = o["residents"] > 0
+	for g in d["stock"]:
+		stock[g] = int(d["stock"][g])
+	gold = float(d["gold"])
+	tick = int(d["tick"])
+	day_num = int(d["day_num"])
+	day_time = float(d["day_time"])
+	darkness = _darkness(day_time)
+	unlocked.clear()
+	for t in d["unlocked"]:
+		unlocked[int(t)] = true
+	decor_index = int(d.get("decor_index", 0))
+	store_warned = bool(d.get("store_warned", false))
+	cam.position = Vector2(d["cam"][0], d["cam"][1])
+	zoom_index = int(d.get("zoom", 1))
+	_zoom(0)
+	# Last, since rebuilding the world draws random numbers of its own.
+	rng.state = String(d.get("rng", "0")).to_int()
+
+
+func _save_to(slot: int) -> bool:
+	var text := JSON.stringify(_snapshot())
+	var ok := false
+	DirAccess.make_dir_recursive_absolute(save_dir)
+	var f := FileAccess.open(_save_path(slot), FileAccess.WRITE)
+	if f != null:
+		f.store_string(text)
+		f.close()
+		ok = true
+	# In a browser, user:// reaches IndexedDB a moment later; localStorage keeps
+	# a copy at once, so a save just before the tab closes is not lost.
+	if OS.has_feature("web"):
+		var r = JavaScriptBridge.eval("(function(){try{localStorage.setItem(%s,%s);return 1}catch(e){return 0}})()" % [JSON.stringify(_web_key(slot)), JSON.stringify(text)], true)
+		ok = ok or int(r if r != null else 0) == 1
+	return ok
+
+
+func _web_key(slot: int) -> String:
+	return "hearthvale/" + SAVE_FILES[slot]
+
+
+func _web_storage_ok() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	var r = JavaScriptBridge.eval("(function(){try{localStorage.setItem('hearthvale/probe','1');localStorage.removeItem('hearthvale/probe');return 1}catch(e){return 0}})()", true)
+	return r != null and int(r) == 1
+
+
+func _parse_save(text) -> Dictionary:
+	if typeof(text) != TYPE_STRING or text == "":
+		return {}
+	var data = JSON.parse_string(text)
+	if typeof(data) != TYPE_DICTIONARY or int(data.get("version", 0)) != SAVE_VERSION:
+		return {}
+	return data
+
+
+## The newest readable copy of a slot: the file, or in a browser its localStorage copy.
+func _read_save(slot: int) -> Dictionary:
+	var best := {}
+	if FileAccess.file_exists(_save_path(slot)):
+		best = _parse_save(FileAccess.get_file_as_string(_save_path(slot)))
+	if OS.has_feature("web"):
+		var other := _parse_save(JavaScriptBridge.eval("(function(){try{return localStorage.getItem(%s)}catch(e){return null}})()" % JSON.stringify(_web_key(slot)), true))
+		if not other.is_empty() and (best.is_empty() or int(other["meta"]["time"]) >= int(best["meta"]["time"])):
+			best = other
+	return best
+
+
+func _load_from(slot: int) -> void:
+	var data := _read_save(slot)
+	if data.is_empty():
+		_toast("That save can't be read")
+		return
+	pending_load = data
+	get_tree().reload_current_scene()
+
+
+func _new_village() -> void:
+	start_fresh = true
+	pending_load = {}
+	get_tree().reload_current_scene()
+
+
+func _autosave() -> void:
+	if population() > 0 or tick > 30:
+		_save_to(0)
+
+
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED]:
+		if cam != null:
+			_autosave()
+
+
+# ---------------------------------------------------------------- village menu
+
+var menu_panel: PanelContainer
+var menu_shade: ColorRect
+var menu_rows: Array = [] # per slot: {info: Label, save: Button, load: Button}
+var menu_note: Label
+var new_button: Button
+var speed_before_menu := 1
+var new_confirm := false
+
+
+func menu_panel_open() -> bool:
+	return menu_panel != null and menu_panel.visible
+
+
+func _build_menu(root: Control) -> void:
+	# A dim backdrop keeps clicks off the village while the ledger is open.
+	menu_shade = ColorRect.new()
+	menu_shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	menu_shade.color = Color(0.07, 0.04, 0.1, 0.55)
+	menu_shade.mouse_filter = Control.MOUSE_FILTER_STOP
+	menu_shade.visible = false
+	menu_shade.gui_input.connect(func(e): if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT: _toggle_menu())
+	root.add_child(menu_shade)
+	menu_panel = PanelContainer.new()
+	menu_panel.set_anchors_preset(Control.PRESET_CENTER)
+	menu_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	menu_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	menu_panel.custom_minimum_size = Vector2(520, 0)
+	menu_panel.visible = false
+	root.add_child(menu_panel)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	menu_panel.add_child(vb)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	vb.add_child(head)
+	head.add_child(_icon(10, 32))
+	var title := Label.new()
+	title.text = "Village Ledger"
+	title.add_theme_font_override("font", font_title)
+	title.add_theme_font_size_override("font_size", 36)
+	title.add_theme_color_override("font_color", C_CREAM)
+	head.add_child(title)
+	for slot in SAVE_FILES.size():
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		vb.add_child(row)
+		var name_lbl := Label.new()
+		name_lbl.text = SLOT_NAMES[slot]
+		name_lbl.custom_minimum_size.x = 96
+		name_lbl.add_theme_color_override("font_color", C_CREAM)
+		row.add_child(name_lbl)
+		var info := Label.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(info)
+		var save_b := _menu_button("Save")
+		save_b.pressed.connect(_on_menu_save.bind(slot))
+		save_b.visible = slot > 0
+		row.add_child(save_b)
+		var load_b := _menu_button("Load")
+		load_b.pressed.connect(_load_from.bind(slot))
+		row.add_child(load_b)
+		menu_rows.append({"info": info, "save": save_b, "load": load_b})
+	menu_note = Label.new()
+	menu_note.add_theme_font_size_override("font_size", 16)
+	menu_note.modulate = Color(1, 0.92, 0.8, 0.75)
+	menu_note.autowrap_mode = TextServer.AUTOWRAP_WORD
+	menu_note.custom_minimum_size.x = 500
+	vb.add_child(menu_note)
+	var foot := HBoxContainer.new()
+	foot.add_theme_constant_override("separation", 8)
+	foot.alignment = BoxContainer.ALIGNMENT_END
+	vb.add_child(foot)
+	new_button = _menu_button("New village")
+	new_button.pressed.connect(_on_menu_new)
+	foot.add_child(new_button)
+	var close := _menu_button("Back to the village")
+	close.pressed.connect(_toggle_menu)
+	foot.add_child(close)
+
+
+func _menu_button(text: String) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(72, 36)
+	return b
+
+
+func _toggle_menu() -> void:
+	var open := not menu_panel.visible
+	menu_panel.visible = open
+	menu_shade.visible = open
+	new_confirm = false
+	if open:
+		speed_before_menu = speed
+		_set_speed(0)
+		_inspect(NONE)
+		_refresh_menu()
+	else:
+		_set_speed(speed_before_menu)
+	_sfx("click", -10.0)
+
+
+func _refresh_menu() -> void:
+	var now := int(Time.get_unix_time_from_system())
+	for slot in menu_rows.size():
+		var r: Dictionary = menu_rows[slot]
+		var data := _read_save(slot)
+		(r["load"] as Button).disabled = data.is_empty()
+		if data.is_empty():
+			(r["info"] as Label).text = "empty"
+		else:
+			var m: Dictionary = data["meta"]
+			(r["info"] as Label).text = "Day %d  ·  %d villagers  ·  %s" % [m["day"], m["pop"], _ago(now - int(m["time"]))]
+	new_button.text = "New village"
+	if OS.is_userfs_persistent() or _web_storage_ok():
+		menu_note.text = "The village saves itself every minute and when you leave. Esc opens this ledger."
+	else:
+		menu_note.text = "This browser won't keep saves after the page closes, so saves last only while it stays open."
+
+
+func _ago(seconds: int) -> String:
+	if seconds < 60: return "just now"
+	if seconds < 3600: return "%d min ago" % (seconds / 60)
+	if seconds < 86400: return "%d h ago" % (seconds / 3600)
+	return "%d days ago" % (seconds / 86400)
+
+
+func _on_menu_save(slot: int) -> void:
+	if _save_to(slot):
+		_toast("Saved to %s" % SLOT_NAMES[slot])
+		_sfx("coin", -6.0)
+	else:
+		_toast("Could not save")
+	_refresh_menu()
+
+
+func _on_menu_new() -> void:
+	if not new_confirm:
+		new_confirm = true
+		new_button.text = "Sure? Click again"
+		return
+	_new_village()

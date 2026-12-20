@@ -30,6 +30,14 @@ A cozy medieval pixel-art village builder made with Godot 4.8. The design is in 
 - Sound: lute music, day ambience (birds, wind) and night ambience (crickets, owl) crossfade with the light, plus sounds for building, roads, demolishing, upgrades and unlocks
 - M or the speaker button mutes; `python3 tools/make_sounds.py` regenerates every sound in `assets/audio/`
 
+## Milestone 5 (done)
+- Save and load: the whole village (map, buildings, fields, stock, villagers mid-walk, time of day) is saved as JSON
+- An autosave every minute of play and when the window closes or loses focus; the game picks up from it when it starts
+- The Village Ledger (the book button, or Esc) has the autosave and 3 slots to save to and load from, and starts a new village
+- Saves live in `user://`: `~/.local/share/Hearthvale` on Linux, `%APPDATA%\Hearthvale` on Windows, `~/Library/Application Support/Hearthvale` on macOS; in a browser, IndexedDB with a copy in localStorage
+- Desktop builds for Linux, Windows and macOS (the macOS build is unsigned: right-click, Open the first time)
+- `godot --headless -s res://tests/save_test.gd` checks that a saved village loads back exactly
+
 ## Build
 ```bash
 godot --headless --import

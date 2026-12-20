@@ -3,6 +3,8 @@ extends SceneTree
 ## Run: godot --headless -s res://tests/sim_test.gd
 
 func _initialize() -> void:
+	load("res://scripts/main.gd").start_fresh = true
+	load("res://scripts/main.gd").save_dir = "user://tests/"
 	var main = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main)
 	await process_frame
