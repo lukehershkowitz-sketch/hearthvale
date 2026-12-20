@@ -306,10 +306,13 @@ func _build_world() -> void:
 	var src := TileSetAtlasSource.new()
 	src.texture = tex_terrain
 	src.texture_region_size = Vector2i(64, 48)
-	for i in Tile.size():
-		src.create_tile(Vector2i(i, 0))
-		# Blocks are 48px tall: the top diamond is the upper 32px, earth sides below.
-		src.get_tile_data(Vector2i(i, 0), 0).texture_origin = Vector2i(0, -8)
+	# Row 0: one block per Tile. Rows 1 and 2: path and water pieces, one per
+	# neighbour mask (see _ground_mask), so edges fade into the grass.
+	for row in 3:
+		for i in (Tile.size() if row == 0 else 16):
+			src.create_tile(Vector2i(i, row))
+			# Blocks are 48px tall: the top diamond is the upper 32px, a low earth lip below.
+			src.get_tile_data(Vector2i(i, row), 0).texture_origin = Vector2i(0, -8)
 	ts.add_source(src, 0)
 
 	ground = TileMapLayer.new()
@@ -356,8 +359,28 @@ func _build_world() -> void:
 shader_type canvas_item;
 varying vec2 wpos;
 void vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 0.0, 1.0)).xy; }
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = fract(sin(dot(i, vec2(12.9898, 78.233))) * 43758.5453);
+	float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(12.9898, 78.233))) * 43758.5453);
+	float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453);
+	float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453);
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 void fragment() {
 	vec4 c = COLOR;
+	// Broad patches of shade and sun across the meadow, in world space so they
+	// run across tiles: only the main grass colour changes, a palette step at a time.
+	if (distance(c.rgb, vec3(0.420, 0.502, 0.282)) < 0.02) {
+		vec2 px = floor(wpos);
+		vec2 q = vec2(px.x * 0.5, px.y) / 46.0;
+		float n = vnoise(q) * 0.7 + vnoise(q * 2.7 + 5.0) * 0.3;
+		bool dither = mod(floor(px.x / 2.0) + px.y, 2.0) == 0.0;
+		if (n < 0.24 || (n < 0.27 && dither)) c.rgb = vec3(0.282, 0.373, 0.243);
+		else if (n > 0.78 || (n > 0.75 && dither)) c.rgb = vec3(0.584, 0.639, 0.357);
+	}
 	if (distance(c.rgb, vec3(0.247, 0.455, 0.678)) < 0.04) {
 		vec2 cell = floor(wpos / 2.0);
 		float n = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
@@ -472,9 +495,44 @@ func _pick_forest_tree(density: float) -> Veg:
 
 func _set_terrain(c: Vector2i, t: Tile) -> void:
 	terrain[c] = t
-	ground.set_cell(c, 0, Vector2i(t, 0))
+	_refresh_ground(c)
+	for n in GROUND_SIDES:
+		_refresh_ground(c + n)
 	if _in_map(c):
 		astar.set_point_solid(c, t != Tile.PATH)
+
+
+## Neighbours in mask-bit order: NE, SE, SW, NW (bits 1, 2, 4, 8).
+const GROUND_SIDES: Array[Vector2i] = [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
+
+
+## Which sides of c join a tile of the same kind. Off the map counts as joined,
+## so lakes and paths run cleanly off the edge.
+func _ground_mask(c: Vector2i, t: int) -> int:
+	var m := 0
+	for i in 4:
+		var n: Vector2i = c + GROUND_SIDES[i]
+		if not _in_map(n) or terrain.get(n, -1) == t:
+			m |= 1 << i
+	return m
+
+
+func _refresh_ground(c: Vector2i) -> void:
+	if not terrain.has(c):
+		return
+	var t: int = terrain[c]
+	if t == Tile.PATH:
+		ground.set_cell(c, 0, Vector2i(_ground_mask(c, t), 1))
+	elif t == Tile.WATER:
+		ground.set_cell(c, 0, Vector2i(_ground_mask(c, t), 2))
+	elif t == Tile.GRASS:
+		# Plain grass shows a mix of the quiet variants, picked by place, so the
+		# ground has no grid. Only the look changes: the cell stays GRASS.
+		var r := absi(hash(c)) % 100
+		var look := Tile.GRASS if r < 55 else (Tile.GRASS_TUFT if r < 80 else Tile.GRASS_CLOVER)
+		ground.set_cell(c, 0, Vector2i(look, 0))
+	else:
+		ground.set_cell(c, 0, Vector2i(t, 0))
 
 
 func _in_map(c: Vector2i) -> bool:
