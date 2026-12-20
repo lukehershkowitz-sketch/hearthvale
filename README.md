@@ -23,6 +23,13 @@ A cozy medieval pixel-art village builder made with Godot 4.8. The design is in 
 - Build bar by category: 1 Look · 2 Path · 3 Clear · 4 Homes · 5 Food · 6 Materials · 7 Town, then Q/W/E/R for the open category's buildings; T cycles decorations
 - `godot --headless -s res://tests/sim_test.gd` runs a headless economy check
 
+## Milestone 4 (done)
+- Day and night: a day lasts 4 minutes at 1×, with dawn, dusk and night colour grades; the clock shows the hour with a sun or moon
+- Lights: windows glow after dusk, and torches, lanterns and campfires cast warm pools; villagers carry lanterns at night
+- Life at night: villagers head home after dark and work starts again at dawn; fireflies come out and the water twinkles
+- Sound: lute music, day ambience (birds, wind) and night ambience (crickets, owl) crossfade with the light, plus sounds for building, roads, demolishing, upgrades and unlocks
+- M or the speaker button mutes; `python3 tools/make_sounds.py` regenerates every sound in `assets/audio/`
+
 ## Build
 ```bash
 godot --headless --import

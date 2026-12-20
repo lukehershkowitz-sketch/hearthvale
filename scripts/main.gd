@@ -5,6 +5,8 @@ extends Node2D
 ## (wheat farm -> windmill -> bakery, fisher's hut), wells, storehouse and hut needs.
 ## Milestone 3: materials (woodcutter -> sawmill, quarry), house upgrades
 ## (hut -> cottage -> townhouse), the market, population unlocks and decorations.
+## Milestone 4: a day/night cycle with lit windows, torches and fireflies, villagers who
+## go home at night, shimmering water, and generated music, ambience and sound effects.
 
 const TILE_SIZE := Vector2i(64, 32)
 const MAP_SIZE := Vector2i(48, 48)
@@ -70,7 +72,9 @@ const CHOPPABLE := [Veg.OAK, Veg.AUTUMN, Veg.CYPRESS, Veg.PINE, Veg.BIRCH]
 const DECOR_CHOICES := [Prop.BENCH, Prop.LANTERN, Prop.FLOWERS, Prop.FENCE, Prop.BARREL, Prop.CRATE, Prop.HAY, Prop.BANNER, Prop.TORCH, Prop.POTS]
 const FOODS := ["bread", "fish"]
 const TICK_SECONDS := 1.0
-const TICKS_PER_DAY := 24
+const TICKS_PER_DAY := 24 # economy day: food and bread timings
+const DAY_LENGTH := 240 # ticks in one visible day and night (4 minutes at 1x)
+const WINDOW_COLOURS := [Color("d39b3a"), Color("f3d27a"), Color("f6a23a"), Color("ffe08a"), Color("e0612a")]
 const WALK_SPEED := 26.0 # px per second at 1x
 const WELL_RANGE := 6.0
 const OUTPUT_CAP := 6
@@ -101,6 +105,13 @@ var tex_villagers: Texture2D = preload("res://assets/art/villagers.png")
 var tex_goods: Texture2D = preload("res://assets/art/goods_icons.png")
 var tex_props: Texture2D = preload("res://assets/art/props_v2.png")
 var tex_icons: Texture2D = preload("res://assets/art/ui_icons.png")
+var snd := {
+	"music": preload("res://assets/audio/music.ogg"), "day": preload("res://assets/audio/ambience_day.ogg"),
+	"night": preload("res://assets/audio/ambience_night.ogg"), "place": preload("res://assets/audio/place.ogg"),
+	"road": preload("res://assets/audio/road.ogg"), "demolish": preload("res://assets/audio/demolish.ogg"),
+	"coin": preload("res://assets/audio/coin.ogg"), "unlock": preload("res://assets/audio/unlock.ogg"),
+	"upgrade": preload("res://assets/audio/upgrade.ogg"), "click": preload("res://assets/audio/click.ogg"),
+}
 var font_regular: FontFile = preload("res://assets/fonts/jersey-10-latin-400-normal.woff2")
 var font_title: FontFile = preload("res://assets/fonts/jacquard-12-latin-400-normal.woff2")
 
@@ -112,6 +123,23 @@ var ghost: Sprite2D
 var tex_shadow: Texture2D
 var tex_pixel: Texture2D
 var sway_material: ShaderMaterial
+var add_material: CanvasItemMaterial
+var tex_glow: Texture2D
+var emit_tex := {} # sheet texture -> its lit-window texture
+var grade: CanvasModulate
+var day_gradient: Gradient
+var fireflies: CPUParticles2D
+var glows: Array = [] # {node, kind, phase, owner}
+var day_time := 0.3
+var day_num := 1
+var darkness := 0.0
+var music_player: AudioStreamPlayer
+var amb_day: AudioStreamPlayer
+var amb_night: AudioStreamPlayer
+var sfx_players: Array = []
+var muted := false
+var day_icon: TextureRect
+var mute_button: Button
 var astar := AStarGrid2D.new()
 var timer: Timer
 
@@ -177,6 +205,7 @@ func _ready() -> void:
 	timer.autostart = true
 	timer.timeout.connect(_on_tick)
 	add_child(timer)
+	_setup_audio()
 	_select_tool(Tool.ROAD)
 	_set_speed(1)
 	_update_stats()
@@ -215,6 +244,41 @@ void vertex() {
 """
 	sway_material = ShaderMaterial.new()
 	sway_material.shader = sh
+
+	add_material = CanvasItemMaterial.new()
+	add_material.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	# A stepped, dithered round glow: reads as pixel light rather than a smooth blur.
+	var g := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	for y in 64:
+		for x in 64:
+			var d := Vector2(x - 31.5, y - 31.5).length() / 32.0 + (0.04 if (x + y) % 2 == 0 else -0.04)
+			var v := 0.0
+			if d < 0.25: v = 0.55
+			elif d < 0.5: v = 0.32
+			elif d < 0.75: v = 0.16
+			elif d < 1.0: v = 0.06
+			g.set_pixel(x, y, Color(v, v, v, 1.0))
+	tex_glow = ImageTexture.create_from_image(g)
+	for t in [tex_huts, tex_bld, tex_bld3, tex_houses]:
+		emit_tex[t] = _emission_of(t)
+
+
+## A texture with only the window and fire pixels of a sheet, for night glow.
+func _emission_of(t: Texture2D) -> Texture2D:
+	var src := t.get_image()
+	if src.is_compressed():
+		src.decompress()
+	var out := Image.create(src.get_width(), src.get_height(), false, Image.FORMAT_RGBA8)
+	for y in src.get_height():
+		for x in src.get_width():
+			var c := src.get_pixel(x, y)
+			if c.a < 0.5:
+				continue
+			for w in WINDOW_COLOURS:
+				if absf(c.r - w.r) + absf(c.g - w.g) + absf(c.b - w.b) < 0.03:
+					out.set_pixel(x, y, Color(1.0, 0.86, 0.55, 1.0))
+					break
+	return ImageTexture.create_from_image(out)
 
 
 # ---------------------------------------------------------------- world setup
@@ -261,10 +325,61 @@ func _build_world() -> void:
 	cam.zoom = Vector2.ONE * ZOOM_LEVELS[zoom_index]
 	cam.position = ground.map_to_local(MAP_SIZE / 2)
 
-	# Warm late-afternoon grade over the world (UI is on its own layer).
-	var grade := CanvasModulate.new()
-	grade.color = Color(1.0, 0.97, 0.9)
+	# The light of the day over the world (UI is on its own layer).
+	grade = CanvasModulate.new()
 	add_child(grade)
+	day_gradient = Gradient.new()
+	day_gradient.offsets = PackedFloat32Array([0.0, 0.2, 0.25, 0.32, 0.5, 0.7, 0.78, 0.86, 0.9, 1.0])
+	day_gradient.colors = PackedColorArray([
+		Color(0.3, 0.34, 0.6), Color(0.32, 0.36, 0.62), Color(0.86, 0.62, 0.62), Color(1.0, 0.93, 0.85),
+		Color(1.0, 0.98, 0.92), Color(1.0, 0.95, 0.85), Color(1.0, 0.72, 0.5), Color(0.55, 0.45, 0.66),
+		Color(0.32, 0.36, 0.62), Color(0.3, 0.34, 0.6)])
+
+	# Water twinkles: a few pixels of the lake surface catch the light.
+	var ws := Shader.new()
+	ws.code = """
+shader_type canvas_item;
+varying vec2 wpos;
+void vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 0.0, 1.0)).xy; }
+void fragment() {
+	vec4 c = COLOR;
+	if (distance(c.rgb, vec3(0.247, 0.455, 0.678)) < 0.04) {
+		vec2 cell = floor(wpos / 2.0);
+		float n = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+		float tw = sin(TIME * 1.6 + n * 40.0);
+		if (n > 0.975 && tw > 0.5) c.rgb = vec3(0.66, 0.85, 0.92);
+		else if (n > 0.94 && tw > 0.75) c.rgb = vec3(0.39, 0.64, 0.81);
+	}
+	COLOR = c;
+}
+"""
+	var wm := ShaderMaterial.new()
+	wm.shader = ws
+	ground.material = wm
+
+	# Fireflies drift over the valley at night.
+	fireflies = CPUParticles2D.new()
+	fireflies.texture = tex_pixel
+	fireflies.material = add_material
+	fireflies.amount = 60
+	fireflies.lifetime = 6.0
+	fireflies.preprocess = 6.0
+	fireflies.local_coords = false
+	fireflies.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	fireflies.emission_rect_extents = Vector2(700, 400)
+	fireflies.direction = Vector2(1, 0)
+	fireflies.spread = 180.0
+	fireflies.gravity = Vector2.ZERO
+	fireflies.initial_velocity_min = 2.0
+	fireflies.initial_velocity_max = 7.0
+	fireflies.scale_amount_min = 0.5
+	fireflies.scale_amount_max = 0.5
+	var fg := Gradient.new()
+	fg.offsets = PackedFloat32Array([0.0, 0.3, 0.5, 0.7, 1.0])
+	fg.colors = PackedColorArray([Color(0, 0, 0), Color(0.9, 1.0, 0.4), Color(0.2, 0.25, 0.1), Color(0.9, 1.0, 0.4), Color(0, 0, 0)])
+	fireflies.color_ramp = fg
+	fireflies.z_index = 30
+	add_child(fireflies)
 
 	# Villagers walk on paths only: every cell starts solid, paths open up.
 	astar.region = Rect2i(Vector2i.ZERO, MAP_SIZE)
@@ -405,6 +520,10 @@ func _place_prop(c: Vector2i, kind: Prop, toward: Vector2) -> void:
 	occupants[c] = {"type": "decor", "node": s}
 	if kind in [Prop.TORCH, Prop.CAMPFIRE]:
 		_add_embers(s, Vector2(0, -24) if kind == Prop.TORCH else Vector2(0, -12), 4 if kind == Prop.TORCH else 8)
+	if kind in [Prop.TORCH, Prop.CAMPFIRE, Prop.LANTERN]:
+		var flame := Vector2(0, -22) if kind == Prop.TORCH else (Vector2(0, -8) if kind == Prop.CAMPFIRE else Vector2(4, -20))
+		_add_glow(s, flame, 0.7 if kind == Prop.CAMPFIRE else 0.5, "flame")
+		_add_glow(s, Vector2(0, 0), 2.2 if kind == Prop.CAMPFIRE else 1.6, "pool")
 	_pop(s)
 
 
@@ -508,6 +627,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key == KEY_ESCAPE:
 			_select_tool(Tool.PAN)
 			_inspect(NONE)
+		elif key == KEY_M:
+			_toggle_mute()
 		elif key == KEY_SPACE:
 			_set_speed(0 if speed > 0 else 1)
 		elif key >= KEY_1 and key <= KEY_3:
@@ -540,8 +661,10 @@ func _process(delta: float) -> void:
 	_update_cursor()
 	var dt := delta * speed
 	anim_time += dt
+	_advance_clock(dt)
 	_move_villagers(dt)
 	_animate_buildings()
+	_update_glows()
 
 	if toast_time > 0.0:
 		toast_time -= delta
@@ -638,6 +761,7 @@ func _apply_tool(c: Vector2i) -> void:
 			_clear_occupant(c)
 			_set_terrain(c, Tile.PATH)
 			_dust(ground.map_to_local(c), Color("c2a27a"))
+			_sfx("road", -8.0)
 		Tool.BULLDOZE:
 			if occupants.has(c):
 				if _is_building(c):
@@ -650,11 +774,14 @@ func _apply_tool(c: Vector2i) -> void:
 				_set_terrain(c, Tile.GRASS)
 				_reroute_after_road_change()
 			_dust(ground.map_to_local(c), Color("94683f"))
+			_sfx("demolish", -6.0)
 		Tool.DECOR:
 			_place_prop(c, DECOR_CHOICES[decor_index], Vector2.ZERO)
+			_sfx("place", -6.0)
 		_:
 			_clear_occupant(c)
 			_add_building(c, info["bld"], true)
+			_sfx("place")
 	_update_stats()
 
 
@@ -670,6 +797,17 @@ func _add_building(c: Vector2i, kind: String, with_fx: bool) -> Dictionary:
 		s = _make_sprite(_bld_tex(kind), Rect2(int(d["slot"]) * 64, 0, 64, 96), BLD_OFFSET, c, Vector2.ZERO, 1.1)
 	o["node"] = s
 	occupants[c] = o
+	var win := Sprite2D.new()
+	win.texture = emit_tex[s.texture]
+	win.region_enabled = true
+	win.region_rect = s.region_rect
+	win.centered = false
+	win.offset = s.offset
+	win.material = add_material
+	win.modulate = Color(0, 0, 0)
+	s.add_child(win)
+	o["win"] = win
+	glows.append({"node": win, "kind": "window", "phase": rng.randf() * TAU, "owner": o})
 	match kind:
 		"mill":
 			var sails := Sprite2D.new()
@@ -750,6 +888,11 @@ func _upgrade_house(c: Vector2i, o: Dictionary) -> void:
 	s.texture = tex_houses
 	s.region_rect = Rect2(slot * 64, 0, 64, 96)
 	s.offset = BLD_OFFSET
+	var win: Sprite2D = o["win"]
+	win.texture = emit_tex[tex_houses]
+	win.region_rect = s.region_rect
+	win.offset = s.offset
+	_sfx("upgrade", -4.0)
 	(o["smoke"] as CPUParticles2D).position = Vector2(-13, -55) if o["level"] == 2 else Vector2(-16, -71)
 	_pop(s)
 	_dust(ground.map_to_local(c), Color("d2c4a8"), 24)
@@ -968,6 +1111,7 @@ func _spawn_villager(home: Vector2i) -> void:
 	carry.position = Vector2(-4, -24)
 	carry.visible = false
 	node.add_child(carry)
+	_add_glow(node, Vector2(0, -6), 0.55, "walker")
 	objects.add_child(node)
 	var v := {
 		"node": node, "spr": spr, "carry_spr": carry,
@@ -1148,7 +1292,7 @@ func _villager_tick(v: Dictionary) -> void:
 	var here: Vector2i = v["inside"]
 	if here == v["home"]:
 		v["timer"] -= 1
-		if v["timer"] > 0:
+		if v["timer"] > 0 or _is_night():
 			return
 		if v["job"] != NONE:
 			if not _walk(v, v["job"], "work"):
@@ -1169,6 +1313,8 @@ func _villager_tick(v: Dictionary) -> void:
 		var b: Dictionary = occupants[here]
 		var d: Dictionary = BLD[b["type"]]
 		v["shift"] += 1
+		if _is_night():
+			v["shift"] = 999 # the work day is over
 		var inp: String = d.get("inp", "")
 		if b["output"] >= 2 or (b["output"] >= 1 and v["shift"] > 20):
 			var s := _nearest_store(here)
@@ -1184,7 +1330,7 @@ func _villager_tick(v: Dictionary) -> void:
 			elif not store_warned:
 				store_warned = true
 				_toast("Build a storehouse so workers can deliver goods")
-		elif inp != "" and b["input"] < 1 and b["output"] == 0 and stock.get(inp, 0) > 0:
+		elif inp != "" and b["input"] < 1 and b["output"] == 0 and stock.get(inp, 0) > 0 and not _is_night():
 			var s := _nearest_store(here)
 			if s != NONE and _walk(v, s, "fetch"):
 				return
@@ -1320,6 +1466,7 @@ func _check_unlocks() -> void:
 			names.append(TOOL_INFO[t]["name"])
 	if not names.is_empty():
 		_toast("Unlocked: " + ", ".join(names))
+		_sfx("unlock", -2.0)
 		_refresh_buttons()
 
 
@@ -1405,6 +1552,116 @@ func _float_text(at: Vector2, text: String) -> void:
 	tw.tween_property(l, "position:y", at.y - 18, 1.1)
 	tw.parallel().tween_property(l, "modulate:a", 0.0, 1.1).set_delay(0.4)
 	tw.tween_callback(l.queue_free)
+
+
+# ---------------------------------------------------------------- day, night and sound
+
+func _advance_clock(dt: float) -> void:
+	day_time += dt / (DAY_LENGTH * TICK_SECONDS)
+	if day_time >= 1.0:
+		day_time -= 1.0
+		day_num += 1
+	darkness = _darkness(day_time)
+	grade.color = day_gradient.sample(day_time)
+	fireflies.position = cam.position
+	fireflies.emission_rect_extents = get_viewport_rect().size / cam.zoom / 2.0
+	fireflies.modulate = Color(1, 1, 1) * (darkness * 2.2)
+	fireflies.emitting = darkness > 0.3
+	if day_icon:
+		(day_icon.texture as AtlasTexture).region = Rect2((7 if darkness > 0.5 else 2) * 16, 0, 16, 16)
+	if amb_day:
+		amb_day.volume_db = linear_to_db(maxf(0.001, (1.0 - darkness) * 0.55))
+		amb_night.volume_db = linear_to_db(maxf(0.001, darkness * 0.6))
+
+
+func _darkness(t: float) -> float:
+	if t < 0.2: return 1.0
+	if t < 0.3: return 1.0 - smoothstep(0.2, 0.3, t)
+	if t < 0.75: return 0.0
+	if t < 0.88: return smoothstep(0.75, 0.88, t)
+	return 1.0
+
+
+func _is_night() -> bool:
+	return darkness > 0.5
+
+
+func _add_glow(parent: Node2D, at: Vector2, size: float, kind: String) -> void:
+	var g := Sprite2D.new()
+	g.texture = tex_glow
+	g.material = add_material
+	g.position = at
+	g.scale = Vector2(size, size * (0.5 if kind == "pool" else 1.0))
+	g.modulate = Color(0, 0, 0)
+	if kind == "pool":
+		g.show_behind_parent = true
+	parent.add_child(g)
+	glows.append({"node": g, "kind": kind, "phase": rng.randf() * TAU, "owner": null})
+
+
+func _update_glows() -> void:
+	var f := darkness
+	var keep: Array = []
+	for g in glows:
+		var node = g["node"]
+		if not is_instance_valid(node):
+			continue
+		keep.append(g)
+		var e := 0.0
+		match g["kind"]:
+			"flame":
+				e = (0.2 + 2.4 * f) * (1.0 + 0.09 * sin(anim_time * 11.0 + g["phase"]) + 0.05 * sin(anim_time * 23.0 + g["phase"]))
+			"pool":
+				e = 2.0 * f * (1.0 + 0.06 * sin(anim_time * 9.0 + g["phase"]))
+			"walker":
+				e = 1.6 * f
+			"window":
+				var o: Dictionary = g["owner"]
+				var lit: bool = o["residents"] > 0 if o["type"] == "hut" else (o["workers"].size() > 0 or o["active"])
+				e = (2.6 * f if lit else 0.0) * (1.0 + 0.04 * sin(anim_time * 3.0 + g["phase"]))
+		(node as CanvasItem).modulate = Color(e, e * 0.72, e * 0.42)
+	glows = keep
+
+
+func _setup_audio() -> void:
+	for k in ["music", "day", "night"]:
+		(snd[k] as AudioStreamOggVorbis).loop = true
+	music_player = AudioStreamPlayer.new()
+	music_player.stream = snd["music"]
+	music_player.volume_db = -11.0
+	add_child(music_player)
+	amb_day = AudioStreamPlayer.new()
+	amb_day.stream = snd["day"]
+	add_child(amb_day)
+	amb_night = AudioStreamPlayer.new()
+	amb_night.stream = snd["night"]
+	add_child(amb_night)
+	for i in 6:
+		var p := AudioStreamPlayer.new()
+		add_child(p)
+		sfx_players.append(p)
+	music_player.play()
+	amb_day.play()
+	amb_night.play()
+
+
+func _sfx(name: String, vol_db := 0.0) -> void:
+	if muted or sfx_players.is_empty():
+		return
+	for p in sfx_players:
+		if not (p as AudioStreamPlayer).playing:
+			p.stream = snd[name]
+			p.volume_db = vol_db - 4.0
+			p.pitch_scale = rng.randf_range(0.94, 1.06)
+			p.play()
+			return
+
+
+func _toggle_mute() -> void:
+	muted = not muted
+	AudioServer.set_bus_mute(0, muted)
+	var icon: TextureRect = mute_button.get_child(0)
+	(icon.texture as AtlasTexture).region = Rect2((9 if muted else 8) * 16, 0, 16, 16)
 
 
 # ---------------------------------------------------------------- inspect
@@ -1582,7 +1839,8 @@ void fragment() {
 	title.add_theme_color_override("font_color", C_CREAM)
 	top_row.add_child(title)
 	top_row.add_child(_separator())
-	lbl_day = _stat(top_row, _icon(2, 32))
+	day_icon = _icon(2, 32)
+	lbl_day = _stat(top_row, day_icon, 130)
 	lbl_gold = _stat(top_row, _icon(0, 32))
 	lbl_pop = _stat(top_row, _icon(1, 32))
 	# Below it: the village stock.
@@ -1614,6 +1872,15 @@ void fragment() {
 		b.pressed.connect(_set_speed.bind(s))
 		sp_row.add_child(b)
 		speed_buttons[s] = b
+	mute_button = Button.new()
+	mute_button.focus_mode = Control.FOCUS_NONE
+	mute_button.custom_minimum_size = Vector2(44, 36)
+	mute_button.tooltip_text = "Sound on/off (M)"
+	mute_button.pressed.connect(_toggle_mute)
+	var mi := _icon(8, 32)
+	mute_button.add_child(mi)
+	mi.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sp_row.add_child(mute_button)
 
 	# Right: the inspect panel.
 	info_panel = PanelContainer.new()
@@ -1800,6 +2067,8 @@ func _stat(parent: Control, icon: TextureRect, min_width := 36) -> Label:
 
 
 func _select_tool(t: Tool) -> void:
+	if t != current_tool:
+		_sfx("click", -10.0)
 	if t == Tool.DECOR and current_tool == Tool.DECOR:
 		decor_index = (decor_index + 1) % DECOR_CHOICES.size()
 	current_tool = t
@@ -1837,7 +2106,7 @@ func _set_speed(s: int) -> void:
 
 
 func _update_stats() -> void:
-	lbl_day.text = "Day %d" % (tick / TICKS_PER_DAY + 1)
+	lbl_day.text = "Day %d  %02d:00" % [day_num, int(day_time * 24.0)]
 	lbl_gold.text = str(int(gold))
 	lbl_pop.text = str(population())
 	for g in stock_labels:
