@@ -3,6 +3,8 @@ extends Node2D
 ## Milestone 1: map, camera, paths, huts. Style pass: block terrain, vegetation, props.
 ## Milestone 2: walking villagers with road pathfinding, jobs, and the food chain
 ## (wheat farm -> windmill -> bakery, fisher's hut), wells, storehouse and hut needs.
+## Milestone 3: materials (woodcutter -> sawmill, quarry), house upgrades
+## (hut -> cottage -> townhouse), the market, population unlocks and decorations.
 
 const TILE_SIZE := Vector2i(64, 32)
 const MAP_SIZE := Vector2i(48, 48)
@@ -13,35 +15,60 @@ const VILLAGER_OFFSET := Vector2(-8, -15) # 16x16 villagers: feet at (8, 15)
 const NONE := Vector2i(-1, -1)
 
 enum Tile { GRASS, GRASS_FLOWERS, GRASS_TUFT, GRASS_CLOVER, PATH, WATER, COBBLE, FIELD_SOWN, FIELD_GROWING, FIELD_RIPE }
-enum Tool { PAN, ROAD, HUT, FARM, MILL, BAKERY, FISHER, WELL, STORE, BULLDOZE }
+enum Tool { PAN, ROAD, HUT, FARM, MILL, BAKERY, FISHER, WELL, STORE, BULLDOZE, WOODCUT, SAWMILL, QUARRY, MARKET, DECOR }
 enum Veg { OAK, AUTUMN, CYPRESS, PINE, BUSH, BIRCH, ROCKS, STUMP, PUMPKINS }
 enum Prop { CRATE, BARREL, SACKS, HAY, LOGS, TORCH, BANNER, SIGNPOST, BENCH, BUCKET, POTS, CAMPFIRE, ROCKS, LANTERN, FLOWERS, FENCE }
 
-const TOOL_ORDER := [Tool.PAN, Tool.ROAD, Tool.HUT, Tool.FARM, Tool.MILL, Tool.BAKERY, Tool.FISHER, Tool.WELL, Tool.STORE, Tool.BULLDOZE]
+const BASIC_TOOLS := [Tool.PAN, Tool.ROAD, Tool.BULLDOZE]
+const CATS := [
+	{"name": "Homes", "icon": ["ui", 3], "tools": [Tool.HUT, Tool.WELL, Tool.DECOR]},
+	{"name": "Food", "icon": ["goods", 0], "tools": [Tool.FARM, Tool.MILL, Tool.BAKERY, Tool.FISHER]},
+	{"name": "Materials", "icon": ["goods", 11], "tools": [Tool.WOODCUT, Tool.SAWMILL, Tool.QUARRY]},
+	{"name": "Town", "icon": ["goods", 17], "tools": [Tool.STORE, Tool.MARKET]},
+]
+const SUB_KEYS := ["Q", "W", "E", "R"]
 const TOOL_INFO := {
 	Tool.PAN: {"name": "Look", "cost": 0, "key": "1", "icon": ["ui", 4], "hint": "Click a building to inspect it  ·  drag to look around  ·  Space pauses"},
 	Tool.ROAD: {"name": "Path", "cost": 2, "key": "2", "icon": ["ui", 5], "hint": "Click and drag to lay a path  ·  villagers only walk on paths"},
-	Tool.HUT: {"name": "Hut", "cost": 25, "key": "3", "icon": ["ui", 3], "bld": "hut", "hint": "Homes for 4  ·  they grow when fed and near a well"},
+	Tool.HUT: {"name": "Hut", "cost": 25, "key": "3", "icon": ["ui", 3], "bld": "hut", "hint": "Homes grow when fed and near a well, then upgrade to cottages and townhouses"},
 	Tool.FARM: {"name": "Farm", "cost": 40, "key": "4", "icon": ["goods", 5], "bld": "farm", "hint": "Plants wheat fields on the grass around it  ·  2 farmers"},
-	Tool.MILL: {"name": "Mill", "cost": 50, "key": "5", "icon": ["goods", 6], "bld": "mill", "hint": "Grinds wheat into flour  ·  1 miller"},
-	Tool.BAKERY: {"name": "Bakery", "cost": 60, "key": "6", "icon": ["goods", 7], "bld": "bakery", "hint": "Bakes flour into bread  ·  2 bakers"},
+	Tool.MILL: {"name": "Mill", "cost": 50, "key": "5", "icon": ["goods", 6], "bld": "mill", "hint": "Grinds wheat into flour  ·  1 miller", "unlock": 10},
+	Tool.BAKERY: {"name": "Bakery", "cost": 60, "key": "6", "icon": ["goods", 7], "bld": "bakery", "hint": "Bakes flour into bread  ·  homes need bread to become cottages", "unlock": 10},
 	Tool.FISHER: {"name": "Fisher", "cost": 30, "key": "7", "icon": ["goods", 8], "bld": "fisher", "hint": "Catches fish  ·  build it beside water"},
 	Tool.WELL: {"name": "Well", "cost": 20, "key": "8", "icon": ["goods", 9], "bld": "well", "hint": "Water for every hut within 6 tiles"},
 	Tool.STORE: {"name": "Store", "cost": 40, "key": "9", "icon": ["goods", 10], "bld": "store", "hint": "Workers bring goods here  ·  homes fetch food from it"},
-	Tool.BULLDOZE: {"name": "Clear", "cost": 0, "key": "0", "icon": ["ui", 6], "hint": "Drag to clear trees, paths, fields and buildings"},
+	Tool.BULLDOZE: {"name": "Clear", "cost": 0, "key": "3", "icon": ["ui", 6], "hint": "Drag to clear trees, paths, fields and buildings"},
+	Tool.WOODCUT: {"name": "Wood", "cost": 30, "icon": ["goods", 14], "bld": "woodcutter", "hint": "Chops trees within 4 tiles into logs, and replants  ·  build by a forest"},
+	Tool.SAWMILL: {"name": "Sawmill", "cost": 50, "icon": ["goods", 15], "bld": "sawmill", "hint": "Saws logs into planks  ·  cottages need planks", "unlock": 10},
+	Tool.QUARRY: {"name": "Quarry", "cost": 60, "icon": ["goods", 16], "bld": "quarry", "hint": "Cuts stone  ·  townhouses need stone", "unlock": 20},
+	Tool.MARKET: {"name": "Market", "cost": 80, "icon": ["goods", 17], "bld": "market", "hint": "Homes within 8 tiles shop here and pay more  ·  townhouses need one", "unlock": 20},
+	Tool.DECOR: {"name": "Decor", "cost": 5, "icon": ["goods", 18], "decor": true, "hint": "", "unlock": 15},
 }
 const BLD := {
 	"hut": {"title": "Hut", "slot": -1, "workers": 0, "cost": 25},
 	"farm": {"title": "Wheat Farm", "slot": 5, "workers": 2, "out": "wheat", "outfit": 1, "cost": 40},
-	"mill": {"title": "Windmill", "slot": 1, "workers": 1, "inp": "wheat", "out": "flour", "out_n": 1, "work": 4, "outfit": 2, "cost": 50},
-	"bakery": {"title": "Bakery", "slot": 2, "workers": 2, "inp": "flour", "out": "bread", "out_n": 2, "work": 6, "outfit": 2, "cost": 60},
+	"mill": {"title": "Windmill", "slot": 1, "workers": 1, "inp": "wheat", "out": "flour", "out_n": 1, "work": 3, "outfit": 2, "cost": 50},
+	"bakery": {"title": "Bakery", "slot": 2, "workers": 2, "inp": "flour", "out": "bread", "out_n": 3, "work": 6, "outfit": 2, "cost": 60},
 	"fisher": {"title": "Fisher's Hut", "slot": 3, "workers": 1, "out": "fish", "out_n": 1, "work": 6, "outfit": 3, "cost": 30},
 	"well": {"title": "Well", "slot": 4, "workers": 0, "cost": 20},
 	"store": {"title": "Storehouse", "slot": 0, "workers": 0, "cost": 40},
+	"woodcutter": {"title": "Woodcutter", "sheet": "m3", "slot": 0, "workers": 1, "out": "logs", "out_n": 2, "work": 8, "outfit": 0, "cost": 30},
+	"sawmill": {"title": "Sawmill", "sheet": "m3", "slot": 1, "workers": 1, "inp": "logs", "out": "planks", "out_n": 1, "work": 5, "outfit": 0, "cost": 50},
+	"quarry": {"title": "Quarry", "sheet": "m3", "slot": 2, "workers": 2, "out": "stone", "out_n": 1, "work": 8, "outfit": 0, "cost": 60},
+	"market": {"title": "Market", "sheet": "m3", "slot": 3, "workers": 0, "cost": 80},
 }
-const GOODS := ["wheat", "flour", "bread", "fish", "water"] # index = icon slot
+const GOOD_ICON := {"wheat": 0, "flour": 1, "bread": 2, "fish": 3, "water": 4, "logs": 11, "planks": 12, "stone": 13}
+const STOCK_ORDER := ["wheat", "flour", "bread", "fish", "logs", "planks", "stone"]
+const HOUSE_CAP := [4, 6, 8]
+const HOUSE_TITLE := ["Hut", "Cottage", "Townhouse"]
+const MARKET_RANGE := 8.0
+const UPGRADE_TICKS := 8
+const BREAD_FRESH := 48 # ticks a bread delivery keeps a home happy
+const TREE_RANGE := 4
+const REGROW_TICKS := 70
+const CHOPPABLE := [Veg.OAK, Veg.AUTUMN, Veg.CYPRESS, Veg.PINE, Veg.BIRCH]
+const DECOR_CHOICES := [Prop.BENCH, Prop.LANTERN, Prop.FLOWERS, Prop.FENCE, Prop.BARREL, Prop.CRATE, Prop.HAY, Prop.BANNER, Prop.TORCH, Prop.POTS]
 const FOODS := ["bread", "fish"]
-const HUT_CAPACITY := 4
 const TICK_SECONDS := 1.0
 const TICKS_PER_DAY := 24
 const WALK_SPEED := 26.0 # px per second at 1x
@@ -67,6 +94,8 @@ var tex_veg: Texture2D = preload("res://assets/art/vegetation.png")
 var tex_nature_b: Texture2D = preload("res://assets/art/nature_b.png")
 var tex_huts: Texture2D = preload("res://assets/art/huts_v2.png")
 var tex_bld: Texture2D = preload("res://assets/art/buildings_m2.png")
+var tex_bld3: Texture2D = preload("res://assets/art/buildings_m3.png")
+var tex_houses: Texture2D = preload("res://assets/art/houses_m3.png")
 var tex_sails: Texture2D = preload("res://assets/art/mill_sails.png")
 var tex_villagers: Texture2D = preload("res://assets/art/villagers.png")
 var tex_goods: Texture2D = preload("res://assets/art/goods_icons.png")
@@ -91,7 +120,11 @@ var occupants := {} # Vector2i -> Dictionary (type, node, and per-building state
 var field_growth := {} # field cell -> growth points
 var field_owner := {} # field cell -> farm cell
 var villagers: Array = [] # Array of Dictionary
-var stock := {"wheat": 0, "flour": 0, "bread": 10, "fish": 0}
+var stock := {"wheat": 0, "flour": 0, "bread": 10, "fish": 0, "logs": 0, "planks": 0, "stone": 0}
+var regrow := {} # stump cell -> ticks until a tree grows back
+var unlocked := {} # Tool -> true
+var decor_index := 0
+var current_cat := -1
 var entry_cell := NONE # where newcomers walk in
 
 var gold := 200.0
@@ -115,6 +148,9 @@ var stock_labels := {}
 var lbl_toast: Label
 var lbl_hint: Label
 var tool_buttons := {}
+var cat_buttons := {}
+var sub_rows := {}
+var sub_panel: PanelContainer
 var speed_buttons := {}
 var info_panel: PanelContainer
 var info_title: Label
@@ -129,6 +165,9 @@ func _ready() -> void:
 		f.antialiasing = TextServer.FONT_ANTIALIASING_NONE
 		f.hinting = TextServer.HINTING_NONE
 		f.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	for t in TOOL_INFO:
+		if not TOOL_INFO[t].has("unlock"):
+			unlocked[t] = true
 	_make_textures()
 	_build_world()
 	_build_ui()
@@ -357,7 +396,7 @@ func _place_tree(c: Vector2i, kind: Veg) -> void:
 		s.material = sway_material.duplicate()
 		(s.material as ShaderMaterial).set_shader_parameter("phase", rng.randf() * TAU)
 		(s.material as ShaderMaterial).set_shader_parameter("strength", 0.6 if kind == Veg.BUSH else 1.2)
-	occupants[c] = {"type": "tree", "node": s}
+	occupants[c] = {"type": "tree", "node": s, "kind": kind}
 
 
 func _place_prop(c: Vector2i, kind: Prop, toward: Vector2) -> void:
@@ -471,9 +510,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			_inspect(NONE)
 		elif key == KEY_SPACE:
 			_set_speed(0 if speed > 0 else 1)
-		elif key >= KEY_0 and key <= KEY_9:
-			var idx := 9 if key == KEY_0 else key - KEY_1
-			_select_tool(TOOL_ORDER[idx])
+		elif key >= KEY_1 and key <= KEY_3:
+			_select_tool(BASIC_TOOLS[key - KEY_1])
+		elif key >= KEY_4 and key <= KEY_7:
+			_open_cat(key - KEY_4)
+		elif key in [KEY_Q, KEY_W, KEY_E, KEY_R] and current_cat >= 0:
+			var tools: Array = CATS[current_cat]["tools"]
+			var idx: int = [KEY_Q, KEY_W, KEY_E, KEY_R].find(key)
+			if idx < tools.size():
+				_select_tool(tools[idx])
+		elif key == KEY_T and current_tool == Tool.DECOR:
+			_select_tool(Tool.DECOR)
 		elif key in [KEY_EQUAL, KEY_KP_ADD]:
 			_zoom(1)
 		elif key in [KEY_MINUS, KEY_KP_SUBTRACT]:
@@ -524,7 +571,7 @@ func _update_cursor() -> void:
 	var visible_cell := _in_map(c) and current_tool != Tool.PAN
 	var bld: String = TOOL_INFO[current_tool].get("bld", "")
 	cursor.visible = visible_cell
-	ghost.visible = visible_cell and bld != ""
+	ghost.visible = visible_cell and (bld != "" or current_tool == Tool.DECOR)
 	if not visible_cell:
 		return
 	var pos := ground.map_to_local(c)
@@ -546,9 +593,14 @@ func _can_apply(c: Vector2i) -> String:
 		return "Outside the valley"
 	var info: Dictionary = TOOL_INFO[current_tool]
 	var built := _is_building(c)
+	if not unlocked.has(current_tool):
+		return "Unlocks at %d villagers" % info["unlock"]
 	match current_tool:
 		Tool.PAN:
 			return ""
+		Tool.DECOR:
+			if occupants.has(c): return "Something is here"
+			if not _is_grass(c): return "Decorations go on grass"
 		Tool.ROAD:
 			if terrain.get(c) == Tile.PATH: return "Already a path"
 			if terrain.get(c) == Tile.WATER: return "Can't build on water"
@@ -563,6 +615,7 @@ func _can_apply(c: Vector2i) -> String:
 			if not _is_grass(c): return "Buildings need grassy ground"
 			if kind != "well" and not _next_to_road(c): return "%s needs a path beside it" % BLD[kind]["title"]
 			if kind == "fisher" and not _near_water(c): return "Fishers need water beside them"
+			if kind == "woodcutter" and _find_tree(c) == NONE: return "Woodcutters need trees within 4 tiles"
 	if gold < info["cost"]:
 		return "Not enough gold"
 	return ""
@@ -597,6 +650,8 @@ func _apply_tool(c: Vector2i) -> void:
 				_set_terrain(c, Tile.GRASS)
 				_reroute_after_road_change()
 			_dust(ground.map_to_local(c), Color("94683f"))
+		Tool.DECOR:
+			_place_prop(c, DECOR_CHOICES[decor_index], Vector2.ZERO)
 		_:
 			_clear_occupant(c)
 			_add_building(c, info["bld"], true)
@@ -606,13 +661,13 @@ func _apply_tool(c: Vector2i) -> void:
 func _add_building(c: Vector2i, kind: String, with_fx: bool) -> Dictionary:
 	var d: Dictionary = BLD[kind]
 	var s: Sprite2D
-	var o := {"type": kind, "residents": 0, "workers": [], "input": 0, "output": 0, "progress": 0.0, "fields": [], "food": 0.0, "active": false}
+	var o := {"type": kind, "residents": 0, "workers": [], "input": 0, "output": 0, "progress": 0.0, "fields": [], "food": 0.0, "active": false,
+		"level": 1, "variant": rng.randi() % 4, "bread_t": 999, "ready": 0}
 	if kind == "hut":
-		var variant := rng.randi() % 4
-		s = _make_sprite(tex_huts, Rect2(variant * 64, 0, 64, 64), SPRITE_OFFSET, c, Vector2.ZERO, 1.05)
+		s = _make_sprite(tex_huts, Rect2(int(o["variant"]) * 64, 0, 64, 64), SPRITE_OFFSET, c, Vector2.ZERO, 1.05)
 		o["smoke"] = _make_smoke(s, SPRITE_OFFSET + Vector2(19, 0))
 	else:
-		s = _make_sprite(tex_bld, Rect2(int(d["slot"]) * 64, 0, 64, 96), BLD_OFFSET, c, Vector2.ZERO, 1.1)
+		s = _make_sprite(_bld_tex(kind), Rect2(int(d["slot"]) * 64, 0, 64, 96), BLD_OFFSET, c, Vector2.ZERO, 1.1)
 	o["node"] = s
 	occupants[c] = o
 	match kind:
@@ -647,6 +702,84 @@ func _add_building(c: Vector2i, kind: String, with_fx: bool) -> Dictionary:
 		if kind in ["mill", "bakery"] and not _has_store():
 			_toast("Workers need a storehouse to bring goods to")
 	return o
+
+
+func _bld_tex(kind: String) -> Texture2D:
+	return tex_bld3 if BLD[kind].get("sheet", "") == "m3" else tex_bld
+
+
+func _find_tree(c: Vector2i) -> Vector2i:
+	var best := NONE
+	var best_d := 999.0
+	for dy in range(-TREE_RANGE, TREE_RANGE + 1):
+		for dx in range(-TREE_RANGE, TREE_RANGE + 1):
+			var n := c + Vector2i(dx, dy)
+			if occupants.has(n) and occupants[n]["type"] == "tree" and occupants[n].get("kind", -1) in CHOPPABLE:
+				var dd := Vector2(dx, dy).length()
+				if dd < best_d:
+					best_d = dd
+					best = n
+	return best
+
+
+func _chop(n: Vector2i) -> void:
+	_dust(ground.map_to_local(n) + Vector2(0, -16), Color("4f8a4b"), 16)
+	_clear_occupant(n)
+	_place_tree(n, Veg.STUMP)
+	regrow[n] = REGROW_TICKS + rng.randi_range(0, 30)
+
+
+func _regrow_tick() -> void:
+	for n in regrow.keys():
+		var o: Dictionary = occupants.get(n, {})
+		if o.is_empty() or o["type"] != "tree" or o.get("kind", -1) != Veg.STUMP:
+			regrow.erase(n)
+			continue
+		regrow[n] -= 1
+		if regrow[n] <= 0:
+			regrow.erase(n)
+			_clear_occupant(n)
+			_place_tree(n, [Veg.OAK, Veg.PINE, Veg.BIRCH, Veg.OAK][rng.randi() % 4])
+			_pop(occupants[n]["node"])
+
+
+func _upgrade_house(c: Vector2i, o: Dictionary) -> void:
+	o["level"] += 1
+	var s: Sprite2D = o["node"]
+	var slot := int(o["variant"]) % 2 + (0 if o["level"] == 2 else 2)
+	s.texture = tex_houses
+	s.region_rect = Rect2(slot * 64, 0, 64, 96)
+	s.offset = BLD_OFFSET
+	(o["smoke"] as CPUParticles2D).position = Vector2(-13, -55) if o["level"] == 2 else Vector2(-16, -71)
+	_pop(s)
+	_dust(ground.map_to_local(c), Color("d2c4a8"), 24)
+	_float_text(ground.map_to_local(c) + Vector2(0, -90), HOUSE_TITLE[o["level"] - 1] + "!")
+	_toast("A home grew into a %s" % HOUSE_TITLE[o["level"] - 1].to_lower())
+
+
+func _market_near(c: Vector2i) -> bool:
+	for m in occupants:
+		if occupants[m]["type"] == "market" and Vector2(m).distance_to(Vector2(c)) <= MARKET_RANGE:
+			return true
+	return false
+
+
+## What a home still needs for its next level; empty when it can upgrade.
+func _upgrade_needs(c: Vector2i, o: Dictionary) -> Array:
+	var needs: Array = []
+	var lvl: int = o["level"]
+	if lvl >= 3:
+		return ["(top level)"]
+	if o["residents"] < HOUSE_CAP[lvl - 1]: needs.append("a full house")
+	if o["food"] <= 0.0: needs.append("food")
+	if not _well_near(c): needs.append("a well")
+	if o["bread_t"] >= BREAD_FRESH: needs.append("bread")
+	if lvl == 1 and stock["planks"] < 4: needs.append("4 planks")
+	if lvl == 2:
+		if not _market_near(c): needs.append("a market nearby")
+		if stock["stone"] < 4: needs.append("4 stone")
+		if stock["planks"] < 2: needs.append("2 planks")
+	return needs
 
 
 func _decorate_around(c: Vector2i) -> void:
@@ -778,11 +911,12 @@ func _reachable(a: Vector2i, b: Vector2i) -> bool:
 	return not _route(a, b).is_empty()
 
 
-func _nearest_store(from: Vector2i) -> Vector2i:
+func _nearest_store(from: Vector2i, shop := false) -> Vector2i:
 	var best := NONE
 	var best_len := 1 << 30
 	for c in occupants:
-		if occupants[c]["type"] != "store":
+		var t: String = occupants[c]["type"]
+		if not (t == "store" or (shop and t == "market")):
 			continue
 		var r := _route(from, c)
 		if not r.is_empty() and r.size() < best_len:
@@ -899,7 +1033,7 @@ func _set_carry(v: Dictionary, good: String, n: int) -> void:
 	var cs: Sprite2D = v["carry_spr"]
 	cs.visible = good != ""
 	if good != "":
-		cs.region_rect = Rect2(GOODS.find(good) * 16, 16, 8, 8)
+		cs.region_rect = Rect2(int(GOOD_ICON[good]) * 16, 16, 8, 8)
 
 
 func _move_villagers(dt: float) -> void:
@@ -956,6 +1090,8 @@ func _arrive(v: Dictionary) -> void:
 	elif here == v["home"] and occupants.has(here):
 		if v["carry"] in FOODS:
 			occupants[here]["food"] += v["carry_n"]
+			if v["carry"] == "bread":
+				occupants[here]["bread_t"] = 0
 		_set_carry(v, "", 0)
 		v["timer"] = rng.randi_range(5, 9)
 
@@ -1021,7 +1157,7 @@ func _villager_tick(v: Dictionary) -> void:
 		# No job: fetch food for the house if it runs low, or take a stroll.
 		var hut: Dictionary = occupants.get(here, {})
 		if not hut.is_empty() and hut["food"] < hut["residents"] and _food_in_stock() > 0:
-			var s := _nearest_store(here)
+			var s := _nearest_store(here, true)
 			if s != NONE and _walk(v, s, "shop"):
 				return
 		if rng.randf() < 0.5:
@@ -1058,7 +1194,7 @@ func _villager_tick(v: Dictionary) -> void:
 			v["shift"] = 0
 			var hut: Dictionary = occupants.get(v["home"], {})
 			if not hut.is_empty() and hut["food"] < hut["residents"] and _food_in_stock() > 0:
-				var s := _nearest_store(here)
+				var s := _nearest_store(here, true)
 				if s != NONE and _walk(v, s, "shop"):
 					return
 			if not _walk(v, v["home"], "home"):
@@ -1112,17 +1248,21 @@ func _on_tick() -> void:
 	_assign_jobs()
 	for v in villagers.duplicate():
 		_villager_tick(v)
-	var content := 0
+	var tax := villagers.size() * 0.05
 	for c in occupants.keys():
+		if not occupants.has(c):
+			continue
 		var o: Dictionary = occupants[c]
 		match o["type"]:
 			"hut":
-				content += _hut_tick(c, o)
+				tax += _hut_tick(c, o)
 			"farm":
 				_farm_tick(c, o)
-			"mill", "bakery", "fisher":
+			"mill", "bakery", "fisher", "woodcutter", "sawmill", "quarry":
 				_work_tick(c, o)
-	gold += villagers.size() * 0.1 + content * 0.15
+	gold += tax
+	_regrow_tick()
+	_check_unlocks()
 	_update_stats()
 	if info_cell != NONE:
 		_inspect(info_cell)
@@ -1136,24 +1276,51 @@ func _present(c: Vector2i, o: Dictionary) -> int:
 	return n
 
 
-func _hut_tick(c: Vector2i, o: Dictionary) -> int:
+## Returns the tax this home pays this tick.
+func _hut_tick(c: Vector2i, o: Dictionary) -> float:
 	var residents := 0
 	for v in villagers:
 		if v["home"] == c:
 			residents += 1
 	o["residents"] = residents
-	o["food"] = maxf(0.0, o["food"] - residents / float(TICKS_PER_DAY))
+	o["food"] = maxf(0.0, o["food"] - residents / float(TICKS_PER_DAY * 2))
+	o["bread_t"] += 1
 	var fed: bool = o["food"] > 0.0
 	var water := _well_near(c)
+	var cap: int = HOUSE_CAP[int(o["level"]) - 1]
 	(o["smoke"] as CPUParticles2D).emitting = residents > 0
 	# The first two settle anywhere; after that a home grows only when its needs are met.
-	if residents < HUT_CAPACITY and _next_to_road(c) and rng.randf() < 0.12:
+	if residents < cap and _next_to_road(c) and rng.randf() < 0.12:
 		if residents < 2 or (fed and water):
 			_spawn_villager(c)
 			o["food"] += 1.0
 			o["residents"] = residents + 1
 			_float_text(ground.map_to_local(c) + Vector2(0, -60), "+1")
-	return residents if (fed and water) else 0
+	# Upgrades: a happy, full home with what it needs grows a storey.
+	if _upgrade_needs(c, o).is_empty():
+		o["ready"] += 1
+		if o["ready"] >= UPGRADE_TICKS:
+			o["ready"] = 0
+			stock["planks"] -= 4 if o["level"] == 1 else 2
+			if o["level"] == 2:
+				stock["stone"] -= 4
+			_upgrade_house(c, o)
+	else:
+		o["ready"] = 0
+	if not (fed and water):
+		return 0.0
+	return residents * 0.1 * float(o["level"]) * (1.5 if _market_near(c) else 1.0)
+
+
+func _check_unlocks() -> void:
+	var names: Array = []
+	for t in TOOL_INFO:
+		if not unlocked.has(t) and population() >= int(TOOL_INFO[t]["unlock"]):
+			unlocked[t] = true
+			names.append(TOOL_INFO[t]["name"])
+	if not names.is_empty():
+		_toast("Unlocked: " + ", ".join(names))
+		_refresh_buttons()
 
 
 func _well_near(c: Vector2i) -> bool:
@@ -1192,6 +1359,8 @@ func _work_tick(c: Vector2i, o: Dictionary) -> void:
 	var present := _present(c, o)
 	var inp: String = d.get("inp", "")
 	var can: bool = present > 0 and o["output"] < OUTPUT_CAP and (inp == "" or o["input"] >= 1)
+	if o["type"] == "woodcutter" and _find_tree(c) == NONE:
+		can = false
 	o["active"] = can
 	if o.has("smoke"):
 		(o["smoke"] as CPUParticles2D).emitting = can
@@ -1202,6 +1371,8 @@ func _work_tick(c: Vector2i, o: Dictionary) -> void:
 		o["progress"] = 0.0
 		if inp != "":
 			o["input"] -= 1
+		if o["type"] == "woodcutter":
+			_chop(_find_tree(c))
 		o["output"] += d["out_n"]
 
 
@@ -1252,7 +1423,9 @@ func _inspect(c: Vector2i) -> void:
 	match o["type"]:
 		"hut":
 			var fed: bool = o["food"] > 0.0
-			lines.append("Residents  %d / %d" % [o["residents"], HUT_CAPACITY])
+			var cap: int = HOUSE_CAP[int(o["level"]) - 1]
+			info_title.text = HOUSE_TITLE[int(o["level"]) - 1]
+			lines.append("Residents  %d / %d" % [o["residents"], cap])
 			lines.append("Food  %s" % ("%.1f days" % (o["food"] / maxf(1.0, o["residents"])) if fed else "none - hungry"))
 			lines.append("Water  %s" % ("a well is near" if _well_near(c) else "no well within 6 tiles"))
 			var jobs := 0
@@ -1260,12 +1433,28 @@ func _inspect(c: Vector2i) -> void:
 				if v["home"] == c and v["job"] != NONE:
 					jobs += 1
 			lines.append("Working  %d" % jobs)
-			if o["residents"] >= 2 and o["residents"] < HUT_CAPACITY and not (fed and _well_near(c)):
+			lines.append("Bread  %s" % ("fresh" if o["bread_t"] < BREAD_FRESH else "none lately"))
+			if _market_near(c):
+				lines.append("Market  nearby (+50% tax)")
+			if o["residents"] >= 2 and o["residents"] < cap and not (fed and _well_near(c)):
 				lines.append("Needs food and water to grow")
+			if o["level"] < 3:
+				var needs := _upgrade_needs(c, o)
+				lines.append("")
+				lines.append("Next: %s" % HOUSE_TITLE[int(o["level"])])
+				if needs.is_empty():
+					lines.append("  upgrading soon")
+				else:
+					lines.append("  needs " + ", ".join(needs))
 		"store":
 			lines.append("Village stock")
-			for g in ["wheat", "flour", "bread", "fish"]:
+			for g in STOCK_ORDER:
 				lines.append("  %s  %d" % [g.capitalize(), stock[g]])
+		"market":
+			lines.append("Homes within 8 tiles")
+			lines.append("buy food here and pay")
+			lines.append("50% more tax.")
+			lines.append("Townhouses need one.")
 		"well":
 			lines.append("Gives water to huts")
 			lines.append("within 6 tiles")
@@ -1290,6 +1479,8 @@ func _status(c: Vector2i, o: Dictionary) -> String:
 		return "Waiting for workers"
 	if not _has_store():
 		return "Needs a storehouse"
+	if o["type"] == "woodcutter" and _find_tree(c) == NONE:
+		return "No trees left nearby"
 	if o["output"] >= OUTPUT_CAP:
 		return "Full - waiting for pickup"
 	if d.has("inp") and o["input"] < 1 and stock.get(d["inp"], 0) == 0:
@@ -1394,9 +1585,16 @@ void fragment() {
 	lbl_day = _stat(top_row, _icon(2, 32))
 	lbl_gold = _stat(top_row, _icon(0, 32))
 	lbl_pop = _stat(top_row, _icon(1, 32))
-	top_row.add_child(_separator())
-	for g in ["wheat", "flour", "bread", "fish"]:
-		stock_labels[g] = _stat(top_row, _icon(GOODS.find(g), 32, "goods"), 30)
+	# Below it: the village stock.
+	var stock_panel := PanelContainer.new()
+	stock_panel.position = Vector2(14, 82)
+	stock_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(stock_panel)
+	var stock_row := HBoxContainer.new()
+	stock_row.add_theme_constant_override("separation", 10)
+	stock_panel.add_child(stock_row)
+	for g in STOCK_ORDER:
+		stock_labels[g] = _stat(stock_row, _icon(GOOD_ICON[g], 32, "goods"), 30)
 
 	# Top-right: game speed.
 	var sp := PanelContainer.new()
@@ -1436,7 +1634,7 @@ void fragment() {
 	info_body = Label.new()
 	info_vb.add_child(info_body)
 
-	# Bottom: build bar.
+	# Bottom: build bar. Basic tools and categories; a category opens a row of buildings above.
 	var bottom := PanelContainer.new()
 	bottom.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	bottom.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -1448,46 +1646,40 @@ void fragment() {
 	bottom.add_child(vb)
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 6)
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
 	vb.add_child(hb)
-	for t in TOOL_ORDER:
-		var info: Dictionary = TOOL_INFO[t]
-		var b := Button.new()
-		b.toggle_mode = true
-		b.focus_mode = Control.FOCUS_NONE
-		b.custom_minimum_size = Vector2(98, 56)
-		b.tooltip_text = info["hint"]
-		b.pressed.connect(_select_tool.bind(t))
+	for t in BASIC_TOOLS:
+		hb.add_child(_tool_button(t, TOOL_INFO[t]["key"]))
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(10, 0)
+	hb.add_child(gap)
+	for ci in CATS.size():
+		var cat: Dictionary = CATS[ci]
+		var b := _make_button(cat["icon"], cat["name"], "", str(ci + 4))
+		b["button"].pressed.connect(_open_cat.bind(ci))
+		hb.add_child(b["button"])
+		cat_buttons[ci] = b
+
+	# The category rows float just above the bar.
+	sub_panel = PanelContainer.new()
+	sub_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	sub_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	sub_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	sub_panel.position.y -= 126
+	sub_panel.visible = false
+	root.add_child(sub_panel)
+	var stack := VBoxContainer.new()
+	sub_panel.add_child(stack)
+	for ci in CATS.size():
 		var row := HBoxContainer.new()
-		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.set_anchors_preset(Control.PRESET_FULL_RECT)
-		row.alignment = BoxContainer.ALIGNMENT_CENTER
-		row.add_theme_constant_override("separation", 4)
-		b.add_child(row)
-		row.add_child(_icon(info["icon"][1], 32, info["icon"][0]))
-		var col := VBoxContainer.new()
-		col.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		col.alignment = BoxContainer.ALIGNMENT_CENTER
-		col.add_theme_constant_override("separation", -6)
-		row.add_child(col)
-		var lbl := Label.new()
-		lbl.text = info["name"]
-		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		col.add_child(lbl)
-		var cost_lbl := Label.new()
-		cost_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		cost_lbl.add_theme_font_size_override("font_size", 20)
-		cost_lbl.add_theme_color_override("font_color", C_CREAM)
-		cost_lbl.text = "%d g" % info["cost"] if info["cost"] > 0 else ""
-		col.add_child(cost_lbl)
-		var key := Label.new()
-		key.text = info["key"]
-		key.add_theme_font_size_override("font_size", 10)
-		key.modulate = Color(1, 1, 1, 0.55)
-		key.position = Vector2(6, 2)
-		key.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		b.add_child(key)
-		hb.add_child(b)
-		tool_buttons[t] = {"button": b, "label": lbl, "cost": cost_lbl}
+		row.add_theme_constant_override("separation", 6)
+		row.visible = false
+		stack.add_child(row)
+		sub_rows[ci] = row
+		var tools: Array = CATS[ci]["tools"]
+		for ti in tools.size():
+			row.add_child(_tool_button(tools[ti], SUB_KEYS[ti]))
+
 	lbl_hint = Label.new()
 	lbl_hint.add_theme_font_size_override("font_size", 20)
 	lbl_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1506,6 +1698,85 @@ void fragment() {
 	lbl_toast.add_theme_constant_override("outline_size", 8)
 	lbl_toast.modulate.a = 0.0
 	root.add_child(lbl_toast)
+
+
+func _make_button(icon: Array, title: String, sub: String, key_text: String) -> Dictionary:
+	var b := Button.new()
+	b.toggle_mode = true
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(104, 56)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.set_anchors_preset(Control.PRESET_FULL_RECT)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 4)
+	b.add_child(row)
+	row.add_child(_icon(icon[1], 32, icon[0]))
+	var col := VBoxContainer.new()
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_theme_constant_override("separation", -6)
+	row.add_child(col)
+	var lbl := Label.new()
+	lbl.text = title
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(lbl)
+	var sub_lbl := Label.new()
+	sub_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sub_lbl.add_theme_color_override("font_color", C_CREAM)
+	sub_lbl.text = sub
+	sub_lbl.visible = sub != ""
+	col.add_child(sub_lbl)
+	var key := Label.new()
+	key.text = key_text
+	key.add_theme_font_size_override("font_size", 10)
+	key.modulate = Color(1, 1, 1, 0.55)
+	key.position = Vector2(6, 2)
+	key.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(key)
+	return {"button": b, "label": lbl, "cost": sub_lbl}
+
+
+func _tool_button(t: Tool, key_text: String) -> Button:
+	var info: Dictionary = TOOL_INFO[t]
+	var e := _make_button(info["icon"], info["name"], "%d g" % info["cost"] if info["cost"] > 0 else "", key_text)
+	var b: Button = e["button"]
+	b.tooltip_text = info["hint"]
+	b.pressed.connect(_select_tool.bind(t))
+	tool_buttons[t] = e
+	return b
+
+
+func _open_cat(ci: int) -> void:
+	current_cat = -1 if current_cat == ci else ci
+	sub_panel.visible = current_cat >= 0
+	for k in sub_rows:
+		(sub_rows[k] as Control).visible = k == current_cat
+	_refresh_buttons()
+
+
+func _refresh_buttons() -> void:
+	for k in tool_buttons:
+		var entry: Dictionary = tool_buttons[k]
+		var on: bool = k == current_tool
+		(entry["button"] as Button).set_pressed_no_signal(on)
+		(entry["label"] as Label).add_theme_color_override("font_color", C_OUTLINE if on else C_PARCHMENT)
+		var cost: Label = entry["cost"]
+		cost.add_theme_color_override("font_color", C_OUTLINE if on else C_CREAM)
+		var info: Dictionary = TOOL_INFO[k]
+		if not unlocked.has(k):
+			cost.text = "pop %d" % info["unlock"]
+			cost.visible = true
+			(entry["button"] as Button).modulate = Color(1, 1, 1, 0.45)
+		else:
+			cost.text = "%d g" % info["cost"] if info["cost"] > 0 else ""
+			cost.visible = cost.text != ""
+			(entry["button"] as Button).modulate = Color.WHITE
+	for ci in cat_buttons:
+		var e: Dictionary = cat_buttons[ci]
+		var on: bool = ci == current_cat
+		(e["button"] as Button).set_pressed_no_signal(on)
+		(e["label"] as Label).add_theme_color_override("font_color", C_OUTLINE if on else C_PARCHMENT)
 
 
 func _separator() -> ColorRect:
@@ -1529,21 +1800,29 @@ func _stat(parent: Control, icon: TextureRect, min_width := 36) -> Label:
 
 
 func _select_tool(t: Tool) -> void:
+	if t == Tool.DECOR and current_tool == Tool.DECOR:
+		decor_index = (decor_index + 1) % DECOR_CHOICES.size()
 	current_tool = t
-	for k in tool_buttons:
-		var entry: Dictionary = tool_buttons[k]
-		(entry["button"] as Button).set_pressed_no_signal(k == t)
-		var c := C_OUTLINE if k == t else C_PARCHMENT
-		(entry["label"] as Label).add_theme_color_override("font_color", c)
-		(entry["cost"] as Label).add_theme_color_override("font_color", C_OUTLINE if k == t else C_CREAM)
+	for ci in CATS.size():
+		if t in CATS[ci]["tools"] and current_cat != ci:
+			_open_cat(ci)
+	_refresh_buttons()
 	lbl_hint.text = TOOL_INFO[t]["hint"]
+	if t == Tool.DECOR:
+		var pname: String = Prop.keys()[DECOR_CHOICES[decor_index]].capitalize()
+		lbl_hint.text = "Decor: %s  ·  click Decor again or press T for the next one" % pname
+		ghost.texture = tex_props
+		ghost.region_rect = Rect2(int(DECOR_CHOICES[decor_index]) * 32, 0, 32, 32)
+		ghost.offset = PROP_OFFSET
+	if not unlocked.has(t):
+		lbl_hint.text = "Unlocks when %d villagers live in the valley" % TOOL_INFO[t]["unlock"]
 	var bld: String = TOOL_INFO[t].get("bld", "")
 	if bld == "hut":
 		ghost.texture = tex_huts
 		ghost.region_rect = Rect2(0, 0, 64, 64)
 		ghost.offset = SPRITE_OFFSET
 	elif bld != "":
-		ghost.texture = tex_bld
+		ghost.texture = _bld_tex(bld)
 		ghost.region_rect = Rect2(int(BLD[bld]["slot"]) * 64, 0, 64, 96)
 		ghost.offset = BLD_OFFSET
 

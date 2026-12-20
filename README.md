@@ -13,8 +13,15 @@ A cozy medieval pixel-art village builder made with Godot 4.8. The design is in 
 - Jobs: idle villagers take jobs at reachable workplaces; workers carry goods to the storehouse and fetch inputs
 - Food chain: Wheat Farm (fields grow sown → green → ripe) → Windmill (flour, turning sails) → Bakery (bread, chimney smoke); Fisher's Hut beside water
 - Homes: food fetched from the storehouse, water from a well within 6 tiles; huts fill past 2 only when fed and watered
-- Tools 1–0: Look · Path · Hut · Farm · Mill · Bakery · Fisher · Well · Store · Clear
 - Click a building with Look to inspect it; speed controls (pause, 1×, 2×, 3×; Space pauses)
+
+## Milestone 3 (done)
+- Materials: Woodcutter (chops trees within 4 tiles and they grow back) → logs → Sawmill → planks; Quarry → stone
+- Homes upgrade: Hut (4) → Cottage (6, needs bread and 4 planks) → Townhouse (8, also needs a market nearby, 4 stone and 2 planks)
+- Market: homes within 8 tiles shop there and pay 50% more tax
+- Unlocks by population: Mill, Bakery, Sawmill at 10 · Decor at 15 · Quarry, Market at 20
+- Build bar by category: 1 Look · 2 Path · 3 Clear · 4 Homes · 5 Food · 6 Materials · 7 Town, then Q/W/E/R for the open category's buildings; T cycles decorations
+- `godot --headless -s res://tests/sim_test.gd` runs a headless economy check
 
 ## Build
 ```bash
