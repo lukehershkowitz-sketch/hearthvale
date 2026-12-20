@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dot1y05tofkt0"
-path="res://.godot/imported/terrain.png-7d4b6fcc4cdd79247c7c5da09a0d959d.ctex"
+uid="uid://bvcd5fjvb76ld"
+path="res://.godot/imported/ui_icons.png-66ba355a9e12e761fd9712ca9265310e.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/art/terrain.png"
-dest_files=["res://.godot/imported/terrain.png-7d4b6fcc4cdd79247c7c5da09a0d959d.ctex"]
+source_file="res://assets/art/ui_icons.png"
+dest_files=["res://.godot/imported/ui_icons.png-66ba355a9e12e761fd9712ca9265310e.ctex"]
 
 [params]
 

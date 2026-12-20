@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://obb114rgg52j"
-path="res://.godot/imported/hut.png-4dfdce4a8d84f9e84159d3c0e4e2e966.ctex"
+uid="uid://1tbpt8mnvbhb"
+path="res://.godot/imported/props_v2.png-8e5d8ffb621d8cd59b07f37f697a8882.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/art/hut.png"
-dest_files=["res://.godot/imported/hut.png-4dfdce4a8d84f9e84159d3c0e4e2e966.ctex"]
+source_file="res://assets/art/props_v2.png"
+dest_files=["res://.godot/imported/props_v2.png-8e5d8ffb621d8cd59b07f37f697a8882.ctex"]
 
 [params]
 
