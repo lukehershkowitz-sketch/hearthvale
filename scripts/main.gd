@@ -1,27 +1,53 @@
 extends Node2D
-## Hearthvale: isometric map, camera, roads, huts, villagers moving in.
-## Style pass: block terrain with cliffs, mixed vegetation, hut variants,
-## props, shadows, chimney smoke, swaying trees and a pixel-font UI.
+## Hearthvale: a cozy isometric village builder.
+## Milestone 1: map, camera, paths, huts. Style pass: block terrain, vegetation, props.
+## Milestone 2: walking villagers with road pathfinding, jobs, and the food chain
+## (wheat farm -> windmill -> bakery, fisher's hut), wells, storehouse and hut needs.
 
 const TILE_SIZE := Vector2i(64, 32)
 const MAP_SIZE := Vector2i(48, 48)
 const SPRITE_OFFSET := Vector2(-32, -48) # 64x64 sprites: ground point at (32, 48)
+const BLD_OFFSET := Vector2(-32, -80) # 64x96 buildings: ground point at (32, 80)
 const PROP_OFFSET := Vector2(-16, -26) # 32x32 props: ground point at (16, 26)
+const VILLAGER_OFFSET := Vector2(-8, -15) # 16x16 villagers: feet at (8, 15)
+const NONE := Vector2i(-1, -1)
 
-enum Tile { GRASS, GRASS_FLOWERS, GRASS_TUFT, GRASS_CLOVER, PATH, WATER, COBBLE }
-enum Tool { PAN, ROAD, HUT, BULLDOZE }
+enum Tile { GRASS, GRASS_FLOWERS, GRASS_TUFT, GRASS_CLOVER, PATH, WATER, COBBLE, FIELD_SOWN, FIELD_GROWING, FIELD_RIPE }
+enum Tool { PAN, ROAD, HUT, FARM, MILL, BAKERY, FISHER, WELL, STORE, BULLDOZE }
 enum Veg { OAK, AUTUMN, CYPRESS, PINE, BUSH, BIRCH, ROCKS, STUMP, PUMPKINS }
 enum Prop { CRATE, BARREL, SACKS, HAY, LOGS, TORCH, BANNER, SIGNPOST, BENCH, BUCKET, POTS, CAMPFIRE, ROCKS, LANTERN, FLOWERS, FENCE }
 
+const TOOL_ORDER := [Tool.PAN, Tool.ROAD, Tool.HUT, Tool.FARM, Tool.MILL, Tool.BAKERY, Tool.FISHER, Tool.WELL, Tool.STORE, Tool.BULLDOZE]
 const TOOL_INFO := {
-	Tool.PAN: {"name": "Look", "cost": 0, "key": "1", "icon": 4},
-	Tool.ROAD: {"name": "Path", "cost": 2, "key": "2", "icon": 5},
-	Tool.HUT: {"name": "Hut", "cost": 25, "key": "3", "icon": 3},
-	Tool.BULLDOZE: {"name": "Clear", "cost": 0, "key": "4", "icon": 6},
+	Tool.PAN: {"name": "Look", "cost": 0, "key": "1", "icon": ["ui", 4], "hint": "Click a building to inspect it  ·  drag to look around  ·  Space pauses"},
+	Tool.ROAD: {"name": "Path", "cost": 2, "key": "2", "icon": ["ui", 5], "hint": "Click and drag to lay a path  ·  villagers only walk on paths"},
+	Tool.HUT: {"name": "Hut", "cost": 25, "key": "3", "icon": ["ui", 3], "bld": "hut", "hint": "Homes for 4  ·  they grow when fed and near a well"},
+	Tool.FARM: {"name": "Farm", "cost": 40, "key": "4", "icon": ["goods", 5], "bld": "farm", "hint": "Plants wheat fields on the grass around it  ·  2 farmers"},
+	Tool.MILL: {"name": "Mill", "cost": 50, "key": "5", "icon": ["goods", 6], "bld": "mill", "hint": "Grinds wheat into flour  ·  1 miller"},
+	Tool.BAKERY: {"name": "Bakery", "cost": 60, "key": "6", "icon": ["goods", 7], "bld": "bakery", "hint": "Bakes flour into bread  ·  2 bakers"},
+	Tool.FISHER: {"name": "Fisher", "cost": 30, "key": "7", "icon": ["goods", 8], "bld": "fisher", "hint": "Catches fish  ·  build it beside water"},
+	Tool.WELL: {"name": "Well", "cost": 20, "key": "8", "icon": ["goods", 9], "bld": "well", "hint": "Water for every hut within 6 tiles"},
+	Tool.STORE: {"name": "Store", "cost": 40, "key": "9", "icon": ["goods", 10], "bld": "store", "hint": "Workers bring goods here  ·  homes fetch food from it"},
+	Tool.BULLDOZE: {"name": "Clear", "cost": 0, "key": "0", "icon": ["ui", 6], "hint": "Drag to clear trees, paths, fields and buildings"},
 }
+const BLD := {
+	"hut": {"title": "Hut", "slot": -1, "workers": 0, "cost": 25},
+	"farm": {"title": "Wheat Farm", "slot": 5, "workers": 2, "out": "wheat", "outfit": 1, "cost": 40},
+	"mill": {"title": "Windmill", "slot": 1, "workers": 1, "inp": "wheat", "out": "flour", "out_n": 1, "work": 4, "outfit": 2, "cost": 50},
+	"bakery": {"title": "Bakery", "slot": 2, "workers": 2, "inp": "flour", "out": "bread", "out_n": 2, "work": 6, "outfit": 2, "cost": 60},
+	"fisher": {"title": "Fisher's Hut", "slot": 3, "workers": 1, "out": "fish", "out_n": 1, "work": 6, "outfit": 3, "cost": 30},
+	"well": {"title": "Well", "slot": 4, "workers": 0, "cost": 20},
+	"store": {"title": "Storehouse", "slot": 0, "workers": 0, "cost": 40},
+}
+const GOODS := ["wheat", "flour", "bread", "fish", "water"] # index = icon slot
+const FOODS := ["bread", "fish"]
 const HUT_CAPACITY := 4
 const TICK_SECONDS := 1.0
 const TICKS_PER_DAY := 24
+const WALK_SPEED := 26.0 # px per second at 1x
+const WELL_RANGE := 6.0
+const OUTPUT_CAP := 6
+const FIELD_GROW := 8.0 # growth points per stage
 const ZOOM_LEVELS := [1.0, 2.0, 3.0, 4.0]
 const DECOR_PROPS := [Prop.CRATE, Prop.BARREL, Prop.SACKS, Prop.HAY, Prop.LOGS, Prop.BENCH, Prop.BUCKET, Prop.POTS, Prop.FLOWERS, Prop.FLOWERS, Prop.BARREL, Prop.LANTERN]
 const STILL_VEG := [Veg.ROCKS, Veg.STUMP, Veg.PUMPKINS]
@@ -33,11 +59,17 @@ const C_WOOD := Color("5c3b2b")
 const C_GOLD := Color("d39b3a")
 const C_PARCHMENT := Color("efe5cc")
 const C_CREAM := Color("f3d27a")
+const C_GOOD := Color("b2d66a")
+const C_BAD := Color("eaa173")
 
 var tex_terrain: Texture2D = preload("res://assets/art/terrain_blocks.png")
 var tex_veg: Texture2D = preload("res://assets/art/vegetation.png")
 var tex_nature_b: Texture2D = preload("res://assets/art/nature_b.png")
 var tex_huts: Texture2D = preload("res://assets/art/huts_v2.png")
+var tex_bld: Texture2D = preload("res://assets/art/buildings_m2.png")
+var tex_sails: Texture2D = preload("res://assets/art/mill_sails.png")
+var tex_villagers: Texture2D = preload("res://assets/art/villagers.png")
+var tex_goods: Texture2D = preload("res://assets/art/goods_icons.png")
 var tex_props: Texture2D = preload("res://assets/art/props_v2.png")
 var tex_icons: Texture2D = preload("res://assets/art/ui_icons.png")
 var font_regular: FontFile = preload("res://assets/fonts/jersey-10-latin-400-normal.woff2")
@@ -51,27 +83,43 @@ var ghost: Sprite2D
 var tex_shadow: Texture2D
 var tex_pixel: Texture2D
 var sway_material: ShaderMaterial
+var astar := AStarGrid2D.new()
+var timer: Timer
 
 var terrain := {} # Vector2i -> Tile
-var occupants := {} # Vector2i -> {"type": String, "node": Node2D, "residents": int}
+var occupants := {} # Vector2i -> Dictionary (type, node, and per-building state)
+var field_growth := {} # field cell -> growth points
+var field_owner := {} # field cell -> farm cell
+var villagers: Array = [] # Array of Dictionary
+var stock := {"wheat": 0, "flour": 0, "bread": 10, "fish": 0}
+var entry_cell := NONE # where newcomers walk in
 
-var gold := 150.0
+var gold := 200.0
 var tick := 0
+var speed := 1
+var anim_time := 0.0
 var current_tool: Tool = Tool.ROAD
 var zoom_index := 1
 var dragging_cam := false
+var press_pos := Vector2.ZERO
 var painting := false
 var last_painted := Vector2i(-999, -999)
 var rng := RandomNumberGenerator.new()
+var store_warned := false
 
 # UI
 var lbl_day: Label
 var lbl_gold: Label
 var lbl_pop: Label
-var lbl_huts: Label
+var stock_labels := {}
 var lbl_toast: Label
 var lbl_hint: Label
 var tool_buttons := {}
+var speed_buttons := {}
+var info_panel: PanelContainer
+var info_title: Label
+var info_body: Label
+var info_cell := NONE
 var toast_time := 0.0
 
 
@@ -85,12 +133,13 @@ func _ready() -> void:
 	_build_world()
 	_build_ui()
 	_generate_map()
-	var timer := Timer.new()
+	timer = Timer.new()
 	timer.wait_time = TICK_SECONDS
 	timer.autostart = true
 	timer.timeout.connect(_on_tick)
 	add_child(timer)
 	_select_tool(Tool.ROAD)
+	_set_speed(1)
 	_update_stats()
 
 
@@ -139,7 +188,7 @@ func _build_world() -> void:
 	var src := TileSetAtlasSource.new()
 	src.texture = tex_terrain
 	src.texture_region_size = Vector2i(64, 48)
-	for i in 7:
+	for i in Tile.size():
 		src.create_tile(Vector2i(i, 0))
 		# Blocks are 48px tall: the top diamond is the upper 32px, earth sides below.
 		src.get_tile_data(Vector2i(i, 0), 0).texture_origin = Vector2i(0, -8)
@@ -162,11 +211,8 @@ func _build_world() -> void:
 	add_child(objects)
 
 	ghost = Sprite2D.new()
-	ghost.texture = tex_huts
 	ghost.region_enabled = true
-	ghost.region_rect = Rect2(0, 0, 64, 64)
 	ghost.centered = false
-	ghost.offset = SPRITE_OFFSET
 	ghost.z_index = 10
 	add_child(ghost)
 
@@ -180,6 +226,14 @@ func _build_world() -> void:
 	var grade := CanvasModulate.new()
 	grade.color = Color(1.0, 0.97, 0.9)
 	add_child(grade)
+
+	# Villagers walk on paths only: every cell starts solid, paths open up.
+	astar.region = Rect2i(Vector2i.ZERO, MAP_SIZE)
+	astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
+	astar.default_compute_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
+	astar.default_estimate_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
+	astar.update()
+	astar.fill_solid_region(astar.region, true)
 
 
 func _generate_map() -> void:
@@ -222,15 +276,17 @@ func _generate_map() -> void:
 			elif rng.randf() < 0.012:
 				_place_tree(c, Veg.ROCKS)
 
-	# A starter path through the middle of the clearing, with a little camp.
+	# A starter path through the middle of the clearing, a little camp and a storehouse.
 	for i in range(-4, 5):
 		_set_terrain(centre + Vector2i(i, 0), Tile.PATH)
+	entry_cell = centre + Vector2i(-4, 0)
 	_place_prop(centre + Vector2i(-5, 1), Prop.SIGNPOST, Vector2(0.4, -0.2))
 	_place_prop(centre + Vector2i(1, 2), Prop.CAMPFIRE, Vector2.ZERO)
 	_place_prop(centre + Vector2i(2, 2), Prop.LOGS, Vector2(-0.5, 0))
-	_place_prop(centre + Vector2i(0, -1), Prop.BANNER, Vector2(0, 0.4))
+	_place_prop(centre + Vector2i(1, -1), Prop.BANNER, Vector2(0, 0.4))
 	_place_prop(centre + Vector2i(4, -1), Prop.TORCH, Vector2(0, 0.5))
 	_place_prop(centre + Vector2i(-3, -1), Prop.TORCH, Vector2(0, 0.5))
+	_add_building(centre + Vector2i(-1, -1), "store", false)
 
 
 func _pick_forest_tree(density: float) -> Veg:
@@ -248,6 +304,8 @@ func _pick_forest_tree(density: float) -> Veg:
 func _set_terrain(c: Vector2i, t: Tile) -> void:
 	terrain[c] = t
 	ground.set_cell(c, 0, Vector2i(t, 0))
+	if _in_map(c):
+		astar.set_point_solid(c, t != Tile.PATH)
 
 
 func _in_map(c: Vector2i) -> bool:
@@ -256,6 +314,14 @@ func _in_map(c: Vector2i) -> bool:
 
 func _is_grass(c: Vector2i) -> bool:
 	return terrain.get(c, -1) in [Tile.GRASS, Tile.GRASS_FLOWERS, Tile.GRASS_TUFT, Tile.GRASS_CLOVER]
+
+
+func _is_field(c: Vector2i) -> bool:
+	return terrain.get(c, -1) in [Tile.FIELD_SOWN, Tile.FIELD_GROWING, Tile.FIELD_RIPE]
+
+
+func _is_building(c: Vector2i) -> bool:
+	return occupants.has(c) and BLD.has(occupants[c]["type"])
 
 
 ## A sprite cut from an atlas, standing on cell c (optionally nudged), with a ground shadow.
@@ -291,13 +357,13 @@ func _place_tree(c: Vector2i, kind: Veg) -> void:
 		s.material = sway_material.duplicate()
 		(s.material as ShaderMaterial).set_shader_parameter("phase", rng.randf() * TAU)
 		(s.material as ShaderMaterial).set_shader_parameter("strength", 0.6 if kind == Veg.BUSH else 1.2)
-	occupants[c] = {"type": "tree", "node": s, "residents": 0}
+	occupants[c] = {"type": "tree", "node": s}
 
 
 func _place_prop(c: Vector2i, kind: Prop, toward: Vector2) -> void:
 	var nudge := toward * 10.0 + Vector2(rng.randi_range(-3, 3), rng.randi_range(-2, 2))
 	var s := _make_sprite(tex_props, Rect2(kind * 32, 0, 32, 32), PROP_OFFSET, c, nudge.round(), 0.35)
-	occupants[c] = {"type": "decor", "node": s, "residents": 0}
+	occupants[c] = {"type": "decor", "node": s}
 	if kind in [Prop.TORCH, Prop.CAMPFIRE]:
 		_add_embers(s, Vector2(0, -24) if kind == Prop.TORCH else Vector2(0, -12), 4 if kind == Prop.TORCH else 8)
 	_pop(s)
@@ -327,9 +393,37 @@ func _add_embers(parent: Node2D, at: Vector2, amount: int) -> void:
 	parent.add_child(p)
 
 
+func _make_smoke(parent: Node2D, at: Vector2) -> CPUParticles2D:
+	var smoke := CPUParticles2D.new()
+	smoke.texture = tex_pixel
+	smoke.position = at
+	smoke.amount = 7
+	smoke.lifetime = 2.6
+	smoke.emitting = false
+	smoke.local_coords = false
+	smoke.direction = Vector2(0.35, -1)
+	smoke.spread = 12.0
+	smoke.gravity = Vector2(4, -6)
+	smoke.initial_velocity_min = 5.0
+	smoke.initial_velocity_max = 9.0
+	smoke.scale_amount_min = 0.5
+	smoke.scale_amount_max = 1.0
+	var grad := Gradient.new()
+	grad.set_color(0, Color(0.92, 0.9, 0.88, 0.75))
+	grad.set_color(1, Color(0.8, 0.8, 0.85, 0.0))
+	smoke.color_ramp = grad
+	parent.add_child(smoke)
+	return smoke
+
+
 func _clear_occupant(c: Vector2i) -> void:
-	if occupants.has(c):
-		occupants[c]["node"].queue_free()
+	if not occupants.has(c):
+		return
+	var o: Dictionary = occupants[c]
+	if BLD.has(o["type"]):
+		_remove_building(c)
+	else:
+		o["node"].queue_free()
 		occupants.erase(c)
 
 
@@ -348,6 +442,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_LEFT:
 				if current_tool == Tool.PAN:
 					dragging_cam = mb.pressed
+					if mb.pressed:
+						press_pos = mb.position
+					elif mb.position.distance_to(press_pos) < 6.0:
+						_inspect(_mouse_cell())
 				elif mb.pressed:
 					painting = true
 					last_painted = Vector2i(-999, -999)
@@ -367,13 +465,19 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventMagnifyGesture:
 		_zoom(1 if (event as InputEventMagnifyGesture).factor > 1.0 else -1)
 	elif event is InputEventKey and event.pressed and not event.echo:
-		match (event as InputEventKey).physical_keycode:
-			KEY_1, KEY_ESCAPE: _select_tool(Tool.PAN)
-			KEY_2: _select_tool(Tool.ROAD)
-			KEY_3: _select_tool(Tool.HUT)
-			KEY_4: _select_tool(Tool.BULLDOZE)
-			KEY_EQUAL, KEY_KP_ADD: _zoom(1)
-			KEY_MINUS, KEY_KP_SUBTRACT: _zoom(-1)
+		var key := (event as InputEventKey).physical_keycode
+		if key == KEY_ESCAPE:
+			_select_tool(Tool.PAN)
+			_inspect(NONE)
+		elif key == KEY_SPACE:
+			_set_speed(0 if speed > 0 else 1)
+		elif key >= KEY_0 and key <= KEY_9:
+			var idx := 9 if key == KEY_0 else key - KEY_1
+			_select_tool(TOOL_ORDER[idx])
+		elif key in [KEY_EQUAL, KEY_KP_ADD]:
+			_zoom(1)
+		elif key in [KEY_MINUS, KEY_KP_SUBTRACT]:
+			_zoom(-1)
 
 
 func _process(delta: float) -> void:
@@ -387,6 +491,10 @@ func _process(delta: float) -> void:
 		_clamp_camera()
 
 	_update_cursor()
+	var dt := delta * speed
+	anim_time += dt
+	_move_villagers(dt)
+	_animate_buildings()
 
 	if toast_time > 0.0:
 		toast_time -= delta
@@ -414,8 +522,9 @@ func _mouse_cell() -> Vector2i:
 func _update_cursor() -> void:
 	var c := _mouse_cell()
 	var visible_cell := _in_map(c) and current_tool != Tool.PAN
+	var bld: String = TOOL_INFO[current_tool].get("bld", "")
 	cursor.visible = visible_cell
-	ghost.visible = visible_cell and current_tool == Tool.HUT
+	ghost.visible = visible_cell and bld != ""
 	if not visible_cell:
 		return
 	var pos := ground.map_to_local(c)
@@ -435,20 +544,26 @@ func _update_cursor() -> void:
 func _can_apply(c: Vector2i) -> String:
 	if not _in_map(c):
 		return "Outside the valley"
-	var cost: int = TOOL_INFO[current_tool]["cost"]
-	var blocked: bool = occupants.has(c) and occupants[c]["type"] == "hut"
+	var info: Dictionary = TOOL_INFO[current_tool]
+	var built := _is_building(c)
 	match current_tool:
+		Tool.PAN:
+			return ""
 		Tool.ROAD:
 			if terrain.get(c) == Tile.PATH: return "Already a path"
 			if terrain.get(c) == Tile.WATER: return "Can't build on water"
-			if blocked: return "Something is built here"
-		Tool.HUT:
-			if not _is_grass(c): return "Huts need grassy ground"
-			if blocked: return "Something is built here"
-			if not _next_to_road(c): return "Huts need a path beside them"
+			if _is_field(c): return "A wheat field is here"
+			if built: return "Something is built here"
 		Tool.BULLDOZE:
-			if not occupants.has(c) and terrain.get(c) != Tile.PATH: return "Nothing to clear"
-	if gold < cost:
+			if not occupants.has(c) and terrain.get(c) != Tile.PATH and not _is_field(c): return "Nothing to clear"
+		_:
+			var kind: String = info["bld"]
+			if built: return "Something is built here"
+			if _is_field(c): return "A wheat field is here"
+			if not _is_grass(c): return "Buildings need grassy ground"
+			if kind != "well" and not _next_to_road(c): return "%s needs a path beside it" % BLD[kind]["title"]
+			if kind == "fisher" and not _near_water(c): return "Fishers need water beside them"
+	if gold < info["cost"]:
 		return "Not enough gold"
 	return ""
 
@@ -460,57 +575,81 @@ func _apply_tool(c: Vector2i) -> void:
 	var why := _can_apply(c)
 	if why != "":
 		# Only nag on single clicks; dragging over invalid cells is normal.
-		if not (painting and current_tool in [Tool.ROAD, Tool.BULLDOZE] and why in ["Already a path", "Nothing to clear"]):
+		if not (painting and current_tool in [Tool.ROAD, Tool.BULLDOZE] and why in ["Already a path", "Nothing to clear", "A wheat field is here", "Something is built here"]):
 			_toast(why)
 		return
-	gold -= TOOL_INFO[current_tool]["cost"]
+	var info: Dictionary = TOOL_INFO[current_tool]
+	gold -= info["cost"]
 	match current_tool:
 		Tool.ROAD:
 			_clear_occupant(c)
 			_set_terrain(c, Tile.PATH)
 			_dust(ground.map_to_local(c), Color("c2a27a"))
-		Tool.HUT:
-			_clear_occupant(c)
-			_build_hut(c)
 		Tool.BULLDOZE:
 			if occupants.has(c):
-				if occupants[c]["type"] == "hut":
-					gold += 10
+				if _is_building(c):
+					gold += int(BLD[occupants[c]["type"]]["cost"] * 0.4)
 				_clear_occupant(c)
+			elif _is_field(c):
+				_remove_field(c)
 			elif terrain.get(c) == Tile.PATH:
 				gold += 1
 				_set_terrain(c, Tile.GRASS)
+				_reroute_after_road_change()
 			_dust(ground.map_to_local(c), Color("94683f"))
+		_:
+			_clear_occupant(c)
+			_add_building(c, info["bld"], true)
 	_update_stats()
 
 
-func _build_hut(c: Vector2i) -> void:
-	var variant := rng.randi() % 4
-	var s := _make_sprite(tex_huts, Rect2(variant * 64, 0, 64, 64), SPRITE_OFFSET, c, Vector2.ZERO, 1.05)
-	occupants[c] = {"type": "hut", "node": s, "residents": 0}
-	_pop(s)
-	_dust(ground.map_to_local(c), Color("c2a27a"))
-	# Chimney smoke, starting once someone lives there.
-	var smoke := CPUParticles2D.new()
-	smoke.texture = tex_pixel
-	smoke.position = SPRITE_OFFSET + Vector2(19, 0)
-	smoke.amount = 7
-	smoke.lifetime = 2.6
-	smoke.emitting = false
-	smoke.local_coords = false
-	smoke.direction = Vector2(0.35, -1)
-	smoke.spread = 12.0
-	smoke.gravity = Vector2(4, -6)
-	smoke.initial_velocity_min = 5.0
-	smoke.initial_velocity_max = 9.0
-	smoke.scale_amount_min = 0.5
-	smoke.scale_amount_max = 1.0
-	var grad := Gradient.new()
-	grad.set_color(0, Color(0.92, 0.9, 0.88, 0.75))
-	grad.set_color(1, Color(0.8, 0.8, 0.85, 0.0))
-	smoke.color_ramp = grad
-	smoke.name = "Smoke"
-	s.add_child(smoke)
+func _add_building(c: Vector2i, kind: String, with_fx: bool) -> Dictionary:
+	var d: Dictionary = BLD[kind]
+	var s: Sprite2D
+	var o := {"type": kind, "residents": 0, "workers": [], "input": 0, "output": 0, "progress": 0.0, "fields": [], "food": 0.0, "active": false}
+	if kind == "hut":
+		var variant := rng.randi() % 4
+		s = _make_sprite(tex_huts, Rect2(variant * 64, 0, 64, 64), SPRITE_OFFSET, c, Vector2.ZERO, 1.05)
+		o["smoke"] = _make_smoke(s, SPRITE_OFFSET + Vector2(19, 0))
+	else:
+		s = _make_sprite(tex_bld, Rect2(int(d["slot"]) * 64, 0, 64, 96), BLD_OFFSET, c, Vector2.ZERO, 1.1)
+	o["node"] = s
+	occupants[c] = o
+	match kind:
+		"mill":
+			var sails := Sprite2D.new()
+			sails.texture = tex_sails
+			sails.region_enabled = true
+			sails.region_rect = Rect2(0, 0, 64, 64)
+			sails.position = Vector2(0, -50)
+			s.add_child(sails)
+			o["sails"] = sails
+			o["sail_t"] = 0.0
+		"bakery":
+			o["smoke"] = _make_smoke(s, Vector2(-14, -37))
+		"farm":
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					var n := c + Vector2i(dx, dy)
+					if n == c or not _in_map(n) or not _is_grass(n) or occupants.has(n):
+						continue
+					_set_terrain(n, Tile.FIELD_SOWN)
+					field_growth[n] = rng.randf() * 4.0
+					field_owner[n] = c
+					o["fields"].append(n)
+			if with_fx and o["fields"].is_empty():
+				_toast("No free grass around the farm for fields")
+	if with_fx:
+		_pop(s)
+		_dust(ground.map_to_local(c), Color("c2a27a"))
+		if kind == "hut":
+			_decorate_around(c)
+		if kind in ["mill", "bakery"] and not _has_store():
+			_toast("Workers need a storehouse to bring goods to")
+	return o
+
+
+func _decorate_around(c: Vector2i) -> void:
 	# A little clutter around the house, on free grass next to it.
 	var spots: Array = []
 	for n in ground.get_surrounding_cells(c):
@@ -524,10 +663,55 @@ func _build_hut(c: Vector2i) -> void:
 		_place_prop(n, DECOR_PROPS[rng.randi() % DECOR_PROPS.size()], toward)
 
 
+func _remove_building(c: Vector2i) -> void:
+	var o: Dictionary = occupants[c]
+	occupants.erase(c)
+	o["node"].queue_free()
+	for f in o["fields"]:
+		field_growth.erase(f)
+		field_owner.erase(f)
+		_set_terrain(f, Tile.GRASS)
+	# Residents leave the valley with their home; workers lose their job.
+	for v in villagers.duplicate():
+		if v["home"] == c:
+			_drop_job(v)
+			v["node"].queue_free()
+			villagers.erase(v)
+		elif v["job"] == c:
+			_drop_job(v)
+			if v["inside"] == c or v["dest"] == c:
+				_send_home_now(v)
+		elif v["dest"] == c:
+			_send_home_now(v)
+	if info_cell == c:
+		_inspect(NONE)
+
+
+func _remove_field(c: Vector2i) -> void:
+	var farm: Vector2i = field_owner.get(c, NONE)
+	if occupants.has(farm):
+		occupants[farm]["fields"].erase(c)
+	field_growth.erase(c)
+	field_owner.erase(c)
+	_set_terrain(c, Tile.GRASS)
+
+
 func _next_to_road(c: Vector2i) -> bool:
+	return _door(c) != NONE
+
+
+func _door(c: Vector2i) -> Vector2i:
 	for n in ground.get_surrounding_cells(c):
 		if terrain.get(n) == Tile.PATH:
-			return true
+			return n
+	return NONE
+
+
+func _near_water(c: Vector2i) -> bool:
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			if terrain.get(c + Vector2i(dx, dy)) == Tile.WATER:
+				return true
 	return false
 
 
@@ -538,13 +722,13 @@ func _pop(node: Node2D) -> void:
 	tw.tween_property(node, "scale", Vector2.ONE, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
-func _dust(at: Vector2, color: Color) -> void:
+func _dust(at: Vector2, color: Color, amount := 14) -> void:
 	var p := CPUParticles2D.new()
 	p.texture = tex_pixel
 	p.position = at
 	p.one_shot = true
 	p.explosiveness = 0.9
-	p.amount = 14
+	p.amount = amount
 	p.lifetime = 0.6
 	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
 	p.emission_rect_extents = Vector2(20, 6)
@@ -563,27 +747,475 @@ func _dust(at: Vector2, color: Color) -> void:
 	p.finished.connect(p.queue_free)
 
 
+# ---------------------------------------------------------------- pathfinding
+
+## The cells to walk through to get from cell a to cell b (a building or a path cell),
+## travelling on paths only. Empty when there is no way.
+func _route(a: Vector2i, b: Vector2i) -> Array:
+	var ra := a if terrain.get(a) == Tile.PATH else _door(a)
+	var rb := b if terrain.get(b) == Tile.PATH else _door(b)
+	if ra == NONE or rb == NONE:
+		return []
+	var cells: Array = []
+	if ra == rb:
+		cells.append(ra)
+	else:
+		var p := astar.get_id_path(ra, rb)
+		if p.is_empty():
+			return []
+		for cell in p:
+			cells.append(cell)
+	if cells[0] == a:
+		cells.pop_front()
+	if terrain.get(b) != Tile.PATH:
+		cells.append(b)
+	if cells.is_empty():
+		cells.append(b)
+	return cells
+
+
+func _reachable(a: Vector2i, b: Vector2i) -> bool:
+	return not _route(a, b).is_empty()
+
+
+func _nearest_store(from: Vector2i) -> Vector2i:
+	var best := NONE
+	var best_len := 1 << 30
+	for c in occupants:
+		if occupants[c]["type"] != "store":
+			continue
+		var r := _route(from, c)
+		if not r.is_empty() and r.size() < best_len:
+			best_len = r.size()
+			best = c
+	return best
+
+
+func _has_store() -> bool:
+	for c in occupants:
+		if occupants[c]["type"] == "store":
+			return true
+	return false
+
+
+func _reroute_after_road_change() -> void:
+	# Anyone mid-walk whose way was cut finds a new way, or heads home.
+	for v in villagers:
+		if v["state"] != "walk" or v["path"].is_empty():
+			continue
+		var r := _route(v["at"], v["dest"])
+		if r.is_empty():
+			_send_home_now(v)
+		else:
+			v["path"] = r
+
+
+# ---------------------------------------------------------------- villagers
+
+func _spawn_villager(home: Vector2i) -> void:
+	var node := Node2D.new()
+	var spr := Sprite2D.new()
+	spr.texture = tex_villagers
+	spr.region_enabled = true
+	spr.region_rect = Rect2(0, 0, 16, 16)
+	spr.centered = false
+	spr.offset = VILLAGER_OFFSET
+	node.add_child(spr)
+	var sh := Sprite2D.new()
+	sh.texture = tex_shadow
+	sh.scale = Vector2(0.28, 0.28)
+	sh.show_behind_parent = true
+	spr.add_child(sh)
+	var carry := Sprite2D.new()
+	carry.texture = tex_goods
+	carry.region_enabled = true
+	carry.region_rect = Rect2(0, 16, 8, 8)
+	carry.centered = false
+	carry.position = Vector2(-4, -24)
+	carry.visible = false
+	node.add_child(carry)
+	objects.add_child(node)
+	var v := {
+		"node": node, "spr": spr, "carry_spr": carry,
+		"home": home, "job": NONE, "outfit": 0,
+		"state": "inside", "inside": home, "at": home, "dest": home, "path": [], "purpose": "",
+		"carry": "", "carry_n": 0, "timer": rng.randi_range(2, 5), "shift": 0, "deliveries": 0,
+		"jit": Vector2(rng.randi_range(-4, 4), rng.randi_range(-2, 2)), "phase": rng.randf() * 4.0, "back": false,
+	}
+	villagers.append(v)
+	node.position = ground.map_to_local(home)
+	node.visible = false
+	# Newcomers walk in from the signpost if they can.
+	if entry_cell != NONE and terrain.get(entry_cell) == Tile.PATH:
+		v["at"] = entry_cell
+		v["inside"] = NONE
+		if not _walk(v, home, "arrive"):
+			v["inside"] = home
+			v["at"] = home
+
+
+## Start walking from where v is to cell dest. Returns false if there is no way.
+func _walk(v: Dictionary, dest: Vector2i, purpose: String) -> bool:
+	var r := _route(v["at"], dest)
+	if r.is_empty():
+		return false
+	v["path"] = r
+	v["dest"] = dest
+	v["purpose"] = purpose
+	v["state"] = "walk"
+	v["inside"] = NONE
+	v["node"].position = ground.map_to_local(v["at"]) + (v["jit"] if terrain.get(v["at"]) == Tile.PATH else Vector2.ZERO)
+	v["node"].visible = true
+	return true
+
+
+func _send_home_now(v: Dictionary) -> void:
+	v["state"] = "inside"
+	v["inside"] = v["home"]
+	v["at"] = v["home"]
+	v["dest"] = v["home"]
+	v["path"] = []
+	v["timer"] = 3
+	_set_carry(v, "", 0)
+	v["node"].visible = false
+	v["node"].position = ground.map_to_local(v["home"])
+
+
+func _drop_job(v: Dictionary) -> void:
+	var j: Vector2i = v["job"]
+	if occupants.has(j):
+		occupants[j]["workers"].erase(v)
+	v["job"] = NONE
+	_set_outfit(v, 0)
+
+
+func _set_outfit(v: Dictionary, outfit: int) -> void:
+	v["outfit"] = outfit
+
+
+func _set_carry(v: Dictionary, good: String, n: int) -> void:
+	v["carry"] = good
+	v["carry_n"] = n
+	var cs: Sprite2D = v["carry_spr"]
+	cs.visible = good != ""
+	if good != "":
+		cs.region_rect = Rect2(GOODS.find(good) * 16, 16, 8, 8)
+
+
+func _move_villagers(dt: float) -> void:
+	for v in villagers:
+		var spr: Sprite2D = v["spr"]
+		if v["state"] != "walk":
+			continue
+		var node: Node2D = v["node"]
+		var step := WALK_SPEED * dt
+		while step > 0.0 and not v["path"].is_empty():
+			var next: Vector2i = v["path"][0]
+			var target: Vector2 = ground.map_to_local(next) + (v["jit"] if terrain.get(next) == Tile.PATH else Vector2.ZERO)
+			var to: Vector2 = target - node.position
+			# Facing: down the screen shows the front, up shows the back; flip for left.
+			if to.length() > 0.5:
+				v["back"] = to.y < 0.0
+				spr.flip_h = to.x < 0.0
+			if to.length() <= step:
+				node.position = target
+				step -= to.length()
+				v["at"] = next
+				v["path"].pop_front()
+			else:
+				node.position += to.normalized() * step
+				step = 0.0
+		var frame := int((anim_time + v["phase"]) * 8.0) % 4
+		spr.region_rect = Rect2(((4 if v["back"] else 0) + frame) * 16, int(v["outfit"]) * 16, 16, 16)
+		if v["path"].is_empty():
+			_arrive(v)
+
+
+func _arrive(v: Dictionary) -> void:
+	var here: Vector2i = v["dest"]
+	match v["purpose"]:
+		"deliver", "fetch", "shop":
+			_at_store(v, here)
+			return
+		"stroll":
+			if not _walk(v, v["home"], "home"):
+				_send_home_now(v)
+			return
+	# Everything else ends inside a building.
+	v["state"] = "inside"
+	v["inside"] = here
+	v["at"] = here
+	v["node"].visible = false
+	if here == v["job"] and occupants.has(here):
+		var b: Dictionary = occupants[here]
+		var inp: String = BLD[b["type"]].get("inp", "")
+		if v["carry"] == inp and inp != "":
+			b["input"] += v["carry_n"]
+		_set_carry(v, "", 0)
+		v["shift"] = 0
+	elif here == v["home"] and occupants.has(here):
+		if v["carry"] in FOODS:
+			occupants[here]["food"] += v["carry_n"]
+		_set_carry(v, "", 0)
+		v["timer"] = rng.randi_range(5, 9)
+
+
+func _at_store(v: Dictionary, store: Vector2i) -> void:
+	var at := ground.map_to_local(store) + Vector2(0, -70)
+	if v["carry"] != "":
+		stock[v["carry"]] = stock.get(v["carry"], 0) + v["carry_n"]
+		_float_text(at, "+%d %s" % [v["carry_n"], v["carry"]])
+		_set_carry(v, "", 0)
+		_update_stats()
+	if v["purpose"] == "shop":
+		var food := _take_food(2)
+		if food != "":
+			_set_carry(v, food, _last_take)
+		if not _walk(v, v["home"], "home"):
+			_send_home_now(v)
+		return
+	# Workers bring back what their workplace needs, then go back to work.
+	var j: Vector2i = v["job"]
+	if not occupants.has(j):
+		if not _walk(v, v["home"], "home"):
+			_send_home_now(v)
+		return
+	var b: Dictionary = occupants[j]
+	var inp: String = BLD[b["type"]].get("inp", "")
+	if inp != "" and b["input"] < 2 and stock.get(inp, 0) > 0:
+		var n := mini(2, stock[inp])
+		stock[inp] -= n
+		_set_carry(v, inp, n)
+		_update_stats()
+	if not _walk(v, j, "work"):
+		_drop_job(v)
+		_send_home_now(v)
+
+
+## Takes up to n food from the stock (bread first). Returns the kind taken, and
+## leaves the count in a temporary slot read by the caller via carry_n.
+func _take_food(n: int) -> String:
+	for f in FOODS:
+		if stock.get(f, 0) > 0:
+			var k := mini(n, stock[f])
+			stock[f] -= k
+			_last_take = k
+			_update_stats()
+			return f
+	return ""
+var _last_take := 0
+
+
+func _villager_tick(v: Dictionary) -> void:
+	if v["state"] != "inside":
+		return
+	var here: Vector2i = v["inside"]
+	if here == v["home"]:
+		v["timer"] -= 1
+		if v["timer"] > 0:
+			return
+		if v["job"] != NONE:
+			if not _walk(v, v["job"], "work"):
+				_drop_job(v)
+			return
+		# No job: fetch food for the house if it runs low, or take a stroll.
+		var hut: Dictionary = occupants.get(here, {})
+		if not hut.is_empty() and hut["food"] < hut["residents"] and _food_in_stock() > 0:
+			var s := _nearest_store(here)
+			if s != NONE and _walk(v, s, "shop"):
+				return
+		if rng.randf() < 0.5:
+			var spot := _random_road_near(here, 7)
+			if spot != NONE and _walk(v, spot, "stroll"):
+				return
+		v["timer"] = rng.randi_range(4, 10)
+	elif here == v["job"] and occupants.has(here):
+		var b: Dictionary = occupants[here]
+		var d: Dictionary = BLD[b["type"]]
+		v["shift"] += 1
+		var inp: String = d.get("inp", "")
+		if b["output"] >= 2 or (b["output"] >= 1 and v["shift"] > 20):
+			var s := _nearest_store(here)
+			if s != NONE:
+				var n := mini(b["output"], 3)
+				b["output"] -= n
+				_set_carry(v, d["out"], n)
+				v["deliveries"] += 1
+				if _walk(v, s, "deliver"):
+					return
+				b["output"] += n
+				_set_carry(v, "", 0)
+			elif not store_warned:
+				store_warned = true
+				_toast("Build a storehouse so workers can deliver goods")
+		elif inp != "" and b["input"] < 1 and b["output"] == 0 and stock.get(inp, 0) > 0:
+			var s := _nearest_store(here)
+			if s != NONE and _walk(v, s, "fetch"):
+				return
+		# End of a shift: go home, picking up food on the way if the house needs it.
+		if v["shift"] > 30 or v["deliveries"] >= 3:
+			v["deliveries"] = 0
+			v["shift"] = 0
+			var hut: Dictionary = occupants.get(v["home"], {})
+			if not hut.is_empty() and hut["food"] < hut["residents"] and _food_in_stock() > 0:
+				var s := _nearest_store(here)
+				if s != NONE and _walk(v, s, "shop"):
+					return
+			if not _walk(v, v["home"], "home"):
+				_send_home_now(v)
+
+
+func _food_in_stock() -> int:
+	var n := 0
+	for f in FOODS:
+		n += stock.get(f, 0)
+	return n
+
+
+func _random_road_near(c: Vector2i, radius: int) -> Vector2i:
+	var options: Array = []
+	for dy in range(-radius, radius + 1):
+		for dx in range(-radius, radius + 1):
+			var n := c + Vector2i(dx, dy)
+			if terrain.get(n) == Tile.PATH:
+				options.append(n)
+	if options.is_empty():
+		return NONE
+	return options[rng.randi() % options.size()]
+
+
+func _assign_jobs() -> void:
+	for c in occupants:
+		var b: Dictionary = occupants[c]
+		if not BLD.has(b["type"]):
+			continue
+		var d: Dictionary = BLD[b["type"]]
+		if b["workers"].size() >= int(d["workers"]):
+			continue
+		for v in villagers:
+			if b["workers"].size() >= int(d["workers"]):
+				break
+			if v["job"] != NONE or v["state"] != "inside" or v["inside"] != v["home"]:
+				continue
+			if not _reachable(v["home"], c):
+				continue
+			v["job"] = c
+			v["timer"] = 1
+			_set_outfit(v, int(d["outfit"]))
+			b["workers"].append(v)
+
+
 # ---------------------------------------------------------------- simulation
 
 func _on_tick() -> void:
 	tick += 1
+	_assign_jobs()
+	for v in villagers.duplicate():
+		_villager_tick(v)
+	var content := 0
+	for c in occupants.keys():
+		var o: Dictionary = occupants[c]
+		match o["type"]:
+			"hut":
+				content += _hut_tick(c, o)
+			"farm":
+				_farm_tick(c, o)
+			"mill", "bakery", "fisher":
+				_work_tick(c, o)
+	gold += villagers.size() * 0.1 + content * 0.15
+	_update_stats()
+	if info_cell != NONE:
+		_inspect(info_cell)
+
+
+func _present(c: Vector2i, o: Dictionary) -> int:
+	var n := 0
+	for v in o["workers"]:
+		if v["state"] == "inside" and v["inside"] == c:
+			n += 1
+	return n
+
+
+func _hut_tick(c: Vector2i, o: Dictionary) -> int:
+	var residents := 0
+	for v in villagers:
+		if v["home"] == c:
+			residents += 1
+	o["residents"] = residents
+	o["food"] = maxf(0.0, o["food"] - residents / float(TICKS_PER_DAY))
+	var fed: bool = o["food"] > 0.0
+	var water := _well_near(c)
+	(o["smoke"] as CPUParticles2D).emitting = residents > 0
+	# The first two settle anywhere; after that a home grows only when its needs are met.
+	if residents < HUT_CAPACITY and _next_to_road(c) and rng.randf() < 0.12:
+		if residents < 2 or (fed and water):
+			_spawn_villager(c)
+			o["food"] += 1.0
+			o["residents"] = residents + 1
+			_float_text(ground.map_to_local(c) + Vector2(0, -60), "+1")
+	return residents if (fed and water) else 0
+
+
+func _well_near(c: Vector2i) -> bool:
+	for w in occupants:
+		if occupants[w]["type"] == "well" and Vector2(w).distance_to(Vector2(c)) <= WELL_RANGE:
+			return true
+	return false
+
+
+func _farm_tick(c: Vector2i, o: Dictionary) -> void:
+	var present := _present(c, o)
+	o["active"] = present > 0
+	var harvests := present
+	for f in o["fields"]:
+		var g: float = field_growth.get(f, 0.0)
+		if g >= FIELD_GROW * 2.0:
+			if harvests > 0 and o["output"] < OUTPUT_CAP:
+				harvests -= 1
+				g = 0.0
+				o["output"] += 1
+				_dust(ground.map_to_local(f), Color("e8c66e"), 8)
+		else:
+			g += 1.0 if present > 0 else 0.3
+		field_growth[f] = g
+		var t := Tile.FIELD_SOWN
+		if g >= FIELD_GROW * 2.0:
+			t = Tile.FIELD_RIPE
+		elif g >= FIELD_GROW:
+			t = Tile.FIELD_GROWING
+		if terrain.get(f) != t:
+			_set_terrain(f, t)
+
+
+func _work_tick(c: Vector2i, o: Dictionary) -> void:
+	var d: Dictionary = BLD[o["type"]]
+	var present := _present(c, o)
+	var inp: String = d.get("inp", "")
+	var can: bool = present > 0 and o["output"] < OUTPUT_CAP and (inp == "" or o["input"] >= 1)
+	o["active"] = can
+	if o.has("smoke"):
+		(o["smoke"] as CPUParticles2D).emitting = can
+	if not can:
+		return
+	o["progress"] += present
+	if o["progress"] >= d["work"]:
+		o["progress"] = 0.0
+		if inp != "":
+			o["input"] -= 1
+		o["output"] += d["out_n"]
+
+
+func _animate_buildings() -> void:
 	for c in occupants:
 		var o: Dictionary = occupants[c]
-		if o["type"] != "hut":
-			continue
-		if _next_to_road(c) and o["residents"] < HUT_CAPACITY and rng.randf() < 0.3:
-			o["residents"] += 1
-			(o["node"].get_node("Smoke") as CPUParticles2D).emitting = true
-			_float_text(ground.map_to_local(c) + Vector2(0, -60), "+1")
-	gold += population() * 0.25
-	_update_stats()
+		if o["type"] == "mill":
+			if o["active"]:
+				o["sail_t"] += get_process_delta_time() * speed * 5.0
+			(o["sails"] as Sprite2D).region_rect = Rect2((int(o["sail_t"]) % 4) * 64, 0, 64, 64)
 
 
 func population() -> int:
-	var p := 0
-	for c in occupants:
-		p += int(occupants[c]["residents"])
-	return p
+	return villagers.size()
 
 
 func _float_text(at: Vector2, text: String) -> void:
@@ -595,7 +1227,7 @@ func _float_text(at: Vector2, text: String) -> void:
 	l.add_theme_color_override("font_outline_color", C_OUTLINE)
 	l.add_theme_constant_override("outline_size", 4)
 	l.scale = Vector2(0.5, 0.5)
-	l.position = at - Vector2(6, 0)
+	l.position = at - Vector2(10, 0)
 	l.z_index = 20
 	add_child(l)
 	var tw := create_tween()
@@ -604,11 +1236,74 @@ func _float_text(at: Vector2, text: String) -> void:
 	tw.tween_callback(l.queue_free)
 
 
+# ---------------------------------------------------------------- inspect
+
+func _inspect(c: Vector2i) -> void:
+	if c == NONE or not _is_building(c):
+		info_cell = NONE
+		info_panel.visible = false
+		return
+	info_cell = c
+	info_panel.visible = true
+	var o: Dictionary = occupants[c]
+	var d: Dictionary = BLD[o["type"]]
+	info_title.text = d["title"]
+	var lines: Array = []
+	match o["type"]:
+		"hut":
+			var fed: bool = o["food"] > 0.0
+			lines.append("Residents  %d / %d" % [o["residents"], HUT_CAPACITY])
+			lines.append("Food  %s" % ("%.1f days" % (o["food"] / maxf(1.0, o["residents"])) if fed else "none - hungry"))
+			lines.append("Water  %s" % ("a well is near" if _well_near(c) else "no well within 6 tiles"))
+			var jobs := 0
+			for v in villagers:
+				if v["home"] == c and v["job"] != NONE:
+					jobs += 1
+			lines.append("Working  %d" % jobs)
+			if o["residents"] >= 2 and o["residents"] < HUT_CAPACITY and not (fed and _well_near(c)):
+				lines.append("Needs food and water to grow")
+		"store":
+			lines.append("Village stock")
+			for g in ["wheat", "flour", "bread", "fish"]:
+				lines.append("  %s  %d" % [g.capitalize(), stock[g]])
+		"well":
+			lines.append("Gives water to huts")
+			lines.append("within 6 tiles")
+		_:
+			lines.append("Workers  %d / %d" % [o["workers"].size(), d["workers"]])
+			if d.has("inp"):
+				lines.append("Uses  %s  (holding %d)" % [d["inp"], o["input"]])
+			lines.append("Makes  %s  (ready %d)" % [d["out"], o["output"]])
+			if o["type"] == "farm":
+				var ripe := 0
+				for f in o["fields"]:
+					if terrain.get(f) == Tile.FIELD_RIPE:
+						ripe += 1
+				lines.append("Fields  %d  (ripe %d)" % [o["fields"].size(), ripe])
+			lines.append(_status(c, o))
+	info_body.text = "\n".join(lines)
+
+
+func _status(c: Vector2i, o: Dictionary) -> String:
+	var d: Dictionary = BLD[o["type"]]
+	if o["workers"].is_empty():
+		return "Waiting for workers"
+	if not _has_store():
+		return "Needs a storehouse"
+	if o["output"] >= OUTPUT_CAP:
+		return "Full - waiting for pickup"
+	if d.has("inp") and o["input"] < 1 and stock.get(d["inp"], 0) == 0:
+		return "Waiting for %s" % d["inp"]
+	if o["active"]:
+		return "Working"
+	return "Workers on the way"
+
+
 # ---------------------------------------------------------------- UI
 
-func _icon(index: int, size := 32) -> TextureRect:
+func _icon(index: int, size := 32, atlas := "ui") -> TextureRect:
 	var at := AtlasTexture.new()
-	at.atlas = tex_icons
+	at.atlas = tex_icons if atlas == "ui" else tex_goods
 	at.region = Rect2(index * 16, 0, 16, 16)
 	var tr := TextureRect.new()
 	tr.texture = at
@@ -681,13 +1376,13 @@ void fragment() {
 	root.theme = theme
 	layer.add_child(root)
 
-	# Top-left: village name and stats with icons.
+	# Top-left: village name, day, gold, people and the stock of goods.
 	var top := PanelContainer.new()
 	top.position = Vector2(14, 14)
 	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(top)
 	var top_row := HBoxContainer.new()
-	top_row.add_theme_constant_override("separation", 14)
+	top_row.add_theme_constant_override("separation", 12)
 	top.add_child(top_row)
 	var title := Label.new()
 	title.text = "Hearthvale"
@@ -695,14 +1390,51 @@ void fragment() {
 	title.add_theme_font_size_override("font_size", 36)
 	title.add_theme_color_override("font_color", C_CREAM)
 	top_row.add_child(title)
-	var sep := ColorRect.new()
-	sep.color = C_GOLD.darkened(0.3)
-	sep.custom_minimum_size = Vector2(3, 28)
-	top_row.add_child(sep)
-	lbl_day = _stat(top_row, 2)
-	lbl_gold = _stat(top_row, 0)
-	lbl_pop = _stat(top_row, 1)
-	lbl_huts = _stat(top_row, 3)
+	top_row.add_child(_separator())
+	lbl_day = _stat(top_row, _icon(2, 32))
+	lbl_gold = _stat(top_row, _icon(0, 32))
+	lbl_pop = _stat(top_row, _icon(1, 32))
+	top_row.add_child(_separator())
+	for g in ["wheat", "flour", "bread", "fish"]:
+		stock_labels[g] = _stat(top_row, _icon(GOODS.find(g), 32, "goods"), 30)
+
+	# Top-right: game speed.
+	var sp := PanelContainer.new()
+	sp.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	sp.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	sp.position = Vector2(-14, 14)
+	root.add_child(sp)
+	var sp_row := HBoxContainer.new()
+	sp_row.add_theme_constant_override("separation", 6)
+	sp.add_child(sp_row)
+	for s in [0, 1, 2, 3]:
+		var b := Button.new()
+		b.text = "II" if s == 0 else "%dx" % s
+		b.toggle_mode = true
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(44, 36)
+		b.pressed.connect(_set_speed.bind(s))
+		sp_row.add_child(b)
+		speed_buttons[s] = b
+
+	# Right: the inspect panel.
+	info_panel = PanelContainer.new()
+	info_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	info_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	info_panel.position = Vector2(-14, 84)
+	info_panel.custom_minimum_size = Vector2(260, 0)
+	info_panel.visible = false
+	root.add_child(info_panel)
+	var info_vb := VBoxContainer.new()
+	info_vb.add_theme_constant_override("separation", 4)
+	info_panel.add_child(info_vb)
+	info_title = Label.new()
+	info_title.add_theme_font_override("font", font_title)
+	info_title.add_theme_font_size_override("font_size", 30)
+	info_title.add_theme_color_override("font_color", C_CREAM)
+	info_vb.add_child(info_title)
+	info_body = Label.new()
+	info_vb.add_child(info_body)
 
 	# Bottom: build bar.
 	var bottom := PanelContainer.new()
@@ -715,28 +1447,38 @@ void fragment() {
 	vb.add_theme_constant_override("separation", 6)
 	bottom.add_child(vb)
 	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 8)
+	hb.add_theme_constant_override("separation", 6)
 	vb.add_child(hb)
-	for t in [Tool.PAN, Tool.ROAD, Tool.HUT, Tool.BULLDOZE]:
+	for t in TOOL_ORDER:
 		var info: Dictionary = TOOL_INFO[t]
 		var b := Button.new()
 		b.toggle_mode = true
 		b.focus_mode = Control.FOCUS_NONE
-		b.custom_minimum_size = Vector2(124, 48)
+		b.custom_minimum_size = Vector2(98, 56)
+		b.tooltip_text = info["hint"]
 		b.pressed.connect(_select_tool.bind(t))
 		var row := HBoxContainer.new()
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.set_anchors_preset(Control.PRESET_FULL_RECT)
 		row.alignment = BoxContainer.ALIGNMENT_CENTER
-		row.add_theme_constant_override("separation", 6)
+		row.add_theme_constant_override("separation", 4)
 		b.add_child(row)
-		row.add_child(_icon(info["icon"], 32))
+		row.add_child(_icon(info["icon"][1], 32, info["icon"][0]))
+		var col := VBoxContainer.new()
+		col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		col.alignment = BoxContainer.ALIGNMENT_CENTER
+		col.add_theme_constant_override("separation", -6)
+		row.add_child(col)
 		var lbl := Label.new()
-		lbl.text = info["name"] if info["cost"] == 0 else "%s %d" % [info["name"], info["cost"]]
+		lbl.text = info["name"]
 		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(lbl)
-		if info["cost"] > 0:
-			row.add_child(_icon(0, 16))
+		col.add_child(lbl)
+		var cost_lbl := Label.new()
+		cost_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cost_lbl.add_theme_font_size_override("font_size", 20)
+		cost_lbl.add_theme_color_override("font_color", C_CREAM)
+		cost_lbl.text = "%d g" % info["cost"] if info["cost"] > 0 else ""
+		col.add_child(cost_lbl)
 		var key := Label.new()
 		key.text = info["key"]
 		key.add_theme_font_size_override("font_size", 10)
@@ -745,7 +1487,7 @@ void fragment() {
 		key.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		b.add_child(key)
 		hb.add_child(b)
-		tool_buttons[t] = {"button": b, "label": lbl}
+		tool_buttons[t] = {"button": b, "label": lbl, "cost": cost_lbl}
 	lbl_hint = Label.new()
 	lbl_hint.add_theme_font_size_override("font_size", 20)
 	lbl_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -759,22 +1501,29 @@ void fragment() {
 	lbl_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl_toast.add_theme_font_override("font", font_regular)
 	lbl_toast.add_theme_font_size_override("font_size", 30)
-	lbl_toast.add_theme_color_override("font_color", Color("eaa173"))
+	lbl_toast.add_theme_color_override("font_color", C_BAD)
 	lbl_toast.add_theme_color_override("font_outline_color", C_OUTLINE)
 	lbl_toast.add_theme_constant_override("outline_size", 8)
 	lbl_toast.modulate.a = 0.0
 	root.add_child(lbl_toast)
 
 
-func _stat(parent: Control, icon_index: int) -> Label:
+func _separator() -> ColorRect:
+	var sep := ColorRect.new()
+	sep.color = C_GOLD.darkened(0.3)
+	sep.custom_minimum_size = Vector2(3, 28)
+	return sep
+
+
+func _stat(parent: Control, icon: TextureRect, min_width := 36) -> Label:
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
+	row.add_theme_constant_override("separation", 4)
 	parent.add_child(row)
-	row.add_child(_icon(icon_index, 32))
+	row.add_child(icon)
 	var l := Label.new()
 	l.add_theme_font_override("font", font_regular)
 	l.add_theme_font_size_override("font_size", 30)
-	l.custom_minimum_size.x = 36
+	l.custom_minimum_size.x = min_width
 	row.add_child(l)
 	return l
 
@@ -784,23 +1533,36 @@ func _select_tool(t: Tool) -> void:
 	for k in tool_buttons:
 		var entry: Dictionary = tool_buttons[k]
 		(entry["button"] as Button).set_pressed_no_signal(k == t)
-		(entry["label"] as Label).add_theme_color_override("font_color", C_OUTLINE if k == t else C_PARCHMENT)
-	match t:
-		Tool.PAN: lbl_hint.text = "Drag to look around  ·  scroll to zoom  ·  WASD pans"
-		Tool.ROAD: lbl_hint.text = "Click and drag to lay a sandy path  ·  right-drag pans"
-		Tool.HUT: lbl_hint.text = "Build huts beside a path  ·  villagers move in over time"
-		Tool.BULLDOZE: lbl_hint.text = "Drag to clear trees, paths and buildings"
+		var c := C_OUTLINE if k == t else C_PARCHMENT
+		(entry["label"] as Label).add_theme_color_override("font_color", c)
+		(entry["cost"] as Label).add_theme_color_override("font_color", C_OUTLINE if k == t else C_CREAM)
+	lbl_hint.text = TOOL_INFO[t]["hint"]
+	var bld: String = TOOL_INFO[t].get("bld", "")
+	if bld == "hut":
+		ghost.texture = tex_huts
+		ghost.region_rect = Rect2(0, 0, 64, 64)
+		ghost.offset = SPRITE_OFFSET
+	elif bld != "":
+		ghost.texture = tex_bld
+		ghost.region_rect = Rect2(int(BLD[bld]["slot"]) * 64, 0, 64, 96)
+		ghost.offset = BLD_OFFSET
+
+
+func _set_speed(s: int) -> void:
+	speed = s
+	timer.paused = s == 0
+	if s > 0:
+		timer.wait_time = TICK_SECONDS / s
+	for k in speed_buttons:
+		(speed_buttons[k] as Button).set_pressed_no_signal(k == s)
 
 
 func _update_stats() -> void:
-	var huts := 0
-	for c in occupants:
-		if occupants[c]["type"] == "hut":
-			huts += 1
 	lbl_day.text = "Day %d" % (tick / TICKS_PER_DAY + 1)
 	lbl_gold.text = str(int(gold))
 	lbl_pop.text = str(population())
-	lbl_huts.text = str(huts)
+	for g in stock_labels:
+		(stock_labels[g] as Label).text = str(stock[g])
 
 
 func _toast(text: String) -> void:
