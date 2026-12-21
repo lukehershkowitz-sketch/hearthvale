@@ -109,6 +109,7 @@ var tex_villagers: Texture2D = preload("res://assets/art/villagers.png")
 var tex_goods: Texture2D = preload("res://assets/art/goods_icons.png")
 var tex_props: Texture2D = preload("res://assets/art/props_v2.png")
 var tex_icons: Texture2D = preload("res://assets/art/ui_icons.png")
+var tex_frame: Texture2D = preload("res://assets/art/ui_frame.png") # 2x: oak panel, then button normal, hover, pressed
 var snd := {
 	"music": preload("res://assets/audio/music.ogg"), "day": preload("res://assets/audio/ambience_day.ogg"),
 	"night": preload("res://assets/audio/ambience_night.ogg"), "place": preload("res://assets/audio/place.ogg"),
@@ -1888,17 +1889,16 @@ func _icon(index: int, size := 32, atlas := "ui") -> TextureRect:
 	return tr
 
 
-func _box(bg: Color, border: Color, width := 3, margin := 8) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(width)
-	sb.set_corner_radius_all(0)
-	sb.anti_aliasing = false
+## A 9-slice piece of the oak frame sheet. The sheet is stored at 2x so its
+## pixels match the 2x icons; border is the slice margin in screen pixels.
+func _frame(region: Rect2, border: int, margin: int) -> StyleBoxTexture:
+	var sb := StyleBoxTexture.new()
+	sb.texture = tex_frame
+	sb.region_rect = region
+	sb.set_texture_margin_all(border)
 	sb.set_content_margin_all(margin)
-	sb.shadow_color = Color(0, 0, 0, 0.35)
-	sb.shadow_offset = Vector2(0, 4)
-	sb.shadow_size = 0
+	sb.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
+	sb.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
 	return sb
 
 
@@ -1926,13 +1926,13 @@ void fragment() {
 	var theme := Theme.new()
 	theme.default_font = font_regular
 	theme.default_font_size = 20
-	theme.set_stylebox("panel", "PanelContainer", _box(Color("2a1c17e8"), C_GOLD.darkened(0.15), 3, 10))
+	theme.set_stylebox("panel", "PanelContainer", _frame(Rect2(0, 0, 48, 48), 10, 14))
 	theme.set_color("font_color", "Label", C_PARCHMENT)
 	theme.set_color("font_outline_color", "Label", C_OUTLINE)
 	theme.set_constant("outline_size", "Label", 0)
-	var btn_normal := _box(Color("5c3b2b"), Color("3b2620"), 3, 6)
-	var btn_hover := _box(Color("83573a"), Color("3b2620"), 3, 6)
-	var btn_pressed := _box(Color("c99a45"), C_OUTLINE, 3, 6)
+	var btn_normal := _frame(Rect2(48, 0, 24, 24), 4, 6)
+	var btn_hover := _frame(Rect2(72, 0, 24, 24), 4, 6)
+	var btn_pressed := _frame(Rect2(96, 0, 24, 24), 4, 6)
 	theme.set_stylebox("normal", "Button", btn_normal)
 	theme.set_stylebox("hover", "Button", btn_hover)
 	theme.set_stylebox("pressed", "Button", btn_pressed)
