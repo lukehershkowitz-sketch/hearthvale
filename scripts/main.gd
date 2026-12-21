@@ -384,7 +384,7 @@ void fragment() {
 		float n = vnoise(q) * 0.7 + vnoise(q * 2.7 + 5.0) * 0.3;
 		bool dither = mod(floor(px.x / 2.0) + px.y, 2.0) == 0.0;
 		if (n < 0.24 || (n < 0.27 && dither)) c.rgb = vec3(0.282, 0.373, 0.243);
-		else if (n > 0.78 || (n > 0.75 && dither)) c.rgb = vec3(0.584, 0.639, 0.357);
+		else if (n > 0.84 || (n > 0.81 && dither)) c.rgb = vec3(0.584, 0.639, 0.357); // sunny patches stay small so paths read first
 	}
 	if (distance(c.rgb, vec3(0.247, 0.455, 0.678)) < 0.04) {
 		vec2 cell = floor(wpos / 2.0);

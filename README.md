@@ -38,6 +38,37 @@ A cozy medieval pixel-art village builder made with Godot 4.8. The design is in 
 - Desktop builds for Linux, Windows and macOS (the macOS build is unsigned: right-click, Open the first time)
 - `godot --headless -s res://tests/save_test.gd` checks that a saved village loads back exactly
 
+## Art overhaul (done)
+The whole game was redrawn to the plan in `art-overhaul-prompt.md`, mostly in Pixelwright, with some nature and prop art from SpriteCook that was cleaned up and fitted to the palette.
+
+![The village by day](docs/art/m8_village_day.png)
+![The same village at night](docs/art/m8_village_night.png)
+
+1. **Palette and style tile:** 64 colours in named ramps whose hue shifts from dark to light, with calmer olive grass so buildings and villagers carry the colour
+2. **Ground:** terrain blocks with path and water edges, and worn fields
+3. **Homes:** huts, cottages and townhouses as one family, with windows that glow at night
+4. **Workplaces:** storehouse, windmill and sails, bakery, fisher, well, farm, woodcutter, sawmill, quarry and market, each with a shape you can tell apart
+5. **Nature and props:** trees, bushes, rocks and every prop drawn in true iso
+6. **People:** villagers in 4 drawn iso facings (never mirrored), 6 outfits by job and 3 skin and hair looks each; goods carried at the chest or on the shoulder
+7. **Icons and UI:** build icons that are small portraits of the buildings, goods and UI icons on the palette, and an oak 9-slice frame with a gold line for panels and buttons
+8. **Polish:** a greyscale and day/night review of the whole screen; sunny grass patches were made smaller so paths read first
+
+Light always comes from the top-left. Before and after pictures for each step are in `docs/art/`.
+
+| Sheet | Cells | Anchor (ground point) |
+| --- | --- | --- |
+| `terrain_blocks.png` | 64×48, `Tile` order, edge variants by row | |
+| `huts_v2.png`, `houses_m3.png`, `buildings_m2.png`, `buildings_m3.png` | 64×96 | `BLD_OFFSET` (−32, −80) |
+| `mill_sails.png` | 64×64 ×4 frames | hub drawn at (−9, −40) |
+| `vegetation.png`, `nature_b.png` | 64×80, `Veg` order | `SPRITE_OFFSET` (−32, −64) |
+| `props_v2.png` | 32×40, `Prop` order | `PROP_OFFSET` (−16, −34) |
+| `villagers.png` | 16×16; column = facing×4 + frame (SE, SW, NE, NW); row = outfit×3 + look | `VILLAGER_OFFSET` (−8, −15) |
+| `goods_icons.png` | 16×16 icons, 8×8 carried goods at y = 16 | |
+| `ui_icons.png` | 16×16 | |
+| `ui_frame.png` | stored at 2×: panel 48×48, then button normal, hover and pressed at 24×24 | |
+
+Lit windows and flames are found by exact colour (`WINDOW_COLOURS`), and the water shimmer by the water colour `3f74ad`, so keep those colours out of other art.
+
 ## Build
 ```bash
 godot --headless --import
@@ -47,3 +78,5 @@ godot --headless --export-release "Windows" build/windows/Hearthvale.exe
 godot --headless --export-release "macOS" build/macos/Hearthvale.zip
 ```
 Art is drawn in Pixelwright (project "Hearthvale") and exported to `assets/art/`.
+
+`godot --headless -s res://tools/showcase_save.gd` grows a large village with the simulation and saves it to `user://showcase/autosave.json`, for screenshots.
