@@ -54,9 +54,9 @@ const BLD := {
 	"fisher": {"title": "Fisher's Hut", "slot": 3, "workers": 1, "out": "fish", "out_n": 1, "work": 6, "outfit": 3, "cost": 30},
 	"well": {"title": "Well", "slot": 4, "workers": 0, "cost": 20},
 	"store": {"title": "Storehouse", "slot": 0, "workers": 0, "cost": 40},
-	"woodcutter": {"title": "Woodcutter", "sheet": "m3", "slot": 0, "workers": 1, "out": "logs", "out_n": 2, "work": 8, "outfit": 0, "cost": 30},
-	"sawmill": {"title": "Sawmill", "sheet": "m3", "slot": 1, "workers": 1, "inp": "logs", "out": "planks", "out_n": 1, "work": 5, "outfit": 0, "cost": 50},
-	"quarry": {"title": "Quarry", "sheet": "m3", "slot": 2, "workers": 2, "out": "stone", "out_n": 1, "work": 8, "outfit": 0, "cost": 60},
+	"woodcutter": {"title": "Woodcutter", "sheet": "m3", "slot": 0, "workers": 1, "out": "logs", "out_n": 2, "work": 8, "outfit": 4, "cost": 30},
+	"sawmill": {"title": "Sawmill", "sheet": "m3", "slot": 1, "workers": 1, "inp": "logs", "out": "planks", "out_n": 1, "work": 5, "outfit": 4, "cost": 50},
+	"quarry": {"title": "Quarry", "sheet": "m3", "slot": 2, "workers": 2, "out": "stone", "out_n": 1, "work": 8, "outfit": 5, "cost": 60},
 	"market": {"title": "Market", "sheet": "m3", "slot": 3, "workers": 0, "cost": 80},
 }
 const GOOD_ICON := {"wheat": 0, "flour": 1, "bread": 2, "fish": 3, "water": 4, "logs": 11, "planks": 12, "stone": 13}
@@ -1221,7 +1221,7 @@ func _make_villager(home: Vector2i) -> Dictionary:
 	carry.region_enabled = true
 	carry.region_rect = Rect2(0, 16, 8, 8)
 	carry.centered = false
-	carry.position = Vector2(-4, -24)
+	carry.position = Vector2(-2, -11)
 	carry.visible = false
 	node.add_child(carry)
 	_add_glow(node, Vector2(0, -6), 0.55, "walker")
@@ -1232,6 +1232,8 @@ func _make_villager(home: Vector2i) -> Dictionary:
 		"state": "inside", "inside": home, "at": home, "dest": home, "path": [], "purpose": "",
 		"carry": "", "carry_n": 0, "timer": rng.randi_range(2, 5), "shift": 0, "deliveries": 0,
 		"jit": Vector2(rng.randi_range(-4, 4), rng.randi_range(-2, 2)), "phase": rng.randf() * 4.0, "back": false,
+		# 0 SE, 1 SW, 2 NE, 3 NW; look picks one of three skin and hair rows per outfit.
+		"facing": 0, "look": (home.x * 7 + home.y * 3 + villagers.size()) % 3,
 	}
 	villagers.append(v)
 	node.position = ground.map_to_local(home)
@@ -1278,6 +1280,17 @@ func _set_outfit(v: Dictionary, outfit: int) -> void:
 	v["outfit"] = outfit
 
 
+## Goods are held at the chest walking towards the camera, and on the
+## shoulder walking away, where the body would otherwise hide them.
+func _place_carry(v: Dictionary) -> void:
+	var cs: Sprite2D = v["carry_spr"]
+	match int(v["facing"]):
+		0: cs.position = Vector2(-2, -11)
+		1: cs.position = Vector2(-6, -11)
+		2: cs.position = Vector2(1, -17)
+		_: cs.position = Vector2(-9, -17)
+
+
 func _set_carry(v: Dictionary, good: String, n: int) -> void:
 	v["carry"] = good
 	v["carry_n"] = n
@@ -1298,10 +1311,13 @@ func _move_villagers(dt: float) -> void:
 			var next: Vector2i = v["path"][0]
 			var target: Vector2 = ground.map_to_local(next) + (v["jit"] if terrain.get(next) == Tile.PATH else Vector2.ZERO)
 			var to: Vector2 = target - node.position
-			# Facing: down the screen shows the front, up shows the back; flip for left.
+			# Four iso facings, each drawn (never mirrored): one light for everything.
 			if to.length() > 0.5:
-				v["back"] = to.y < 0.0
-				spr.flip_h = to.x < 0.0
+				var f := (1 if to.x < 0.0 else 0) + (2 if to.y < 0.0 else 0)
+				if f != int(v["facing"]):
+					v["facing"] = f
+					_place_carry(v)
+				v["back"] = f >= 2
 			if to.length() <= step:
 				node.position = target
 				step -= to.length()
@@ -1311,7 +1327,7 @@ func _move_villagers(dt: float) -> void:
 				node.position += to.normalized() * step
 				step = 0.0
 		var frame := int((anim_time + v["phase"]) * 8.0) % 4
-		spr.region_rect = Rect2(((4 if v["back"] else 0) + frame) * 16, int(v["outfit"]) * 16, 16, 16)
+		spr.region_rect = Rect2((int(v["facing"]) * 4 + frame) * 16, (int(v["outfit"]) * 3 + int(v["look"])) * 16, 16, 16)
 		if v["path"].is_empty():
 			_arrive(v)
 
@@ -2296,6 +2312,7 @@ func _snapshot() -> Dictionary:
 			"path": v["path"].map(_cell), "purpose": v["purpose"], "carry": v["carry"], "carry_n": v["carry_n"],
 			"timer": v["timer"], "shift": v["shift"], "deliveries": v["deliveries"],
 			"jit": [v["jit"].x, v["jit"].y], "phase": v["phase"], "back": v["back"],
+			"facing": v["facing"], "look": v["look"],
 			"pos": [v["node"].position.x, v["node"].position.y],
 		})
 	var growth: Array = []
@@ -2360,6 +2377,9 @@ func _apply_snapshot(d: Dictionary) -> void:
 		v["purpose"] = String(sv["purpose"])
 		v["phase"] = float(sv["phase"])
 		v["back"] = bool(sv["back"])
+		v["facing"] = int(sv.get("facing", 2 if v["back"] else 0))
+		v["look"] = int(sv.get("look", v["look"]))
+		_place_carry(v)
 		v["jit"] = Vector2(sv["jit"][0], sv["jit"][1])
 		_set_carry(v, String(sv["carry"]), int(sv["carry_n"]))
 		v["node"].position = Vector2(sv["pos"][0], sv["pos"][1])
