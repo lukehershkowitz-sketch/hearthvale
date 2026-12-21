@@ -907,12 +907,14 @@ func _add_building(c: Vector2i, kind: String, with_fx: bool, variant := -1) -> D
 			sails.texture = tex_sails
 			sails.region_enabled = true
 			sails.region_rect = Rect2(0, 0, 64, 64)
-			sails.position = Vector2(0, -50)
+			sails.position = Vector2(-9, -40)
 			s.add_child(sails)
 			o["sails"] = sails
 			o["sail_t"] = 0.0
 		"bakery":
-			o["smoke"] = _make_smoke(s, Vector2(-14, -37))
+			o["smoke"] = _make_smoke(s, Vector2(8, -35))
+		"woodcutter":
+			o["smoke"] = _make_smoke(s, Vector2(-1, -35))
 		"farm":
 			# A loaded farm (variant given) gets its saved fields back instead.
 			for dy in range(-1, 2):
