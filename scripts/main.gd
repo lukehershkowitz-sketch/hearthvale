@@ -10,9 +10,9 @@ extends Node2D
 
 const TILE_SIZE := Vector2i(64, 32)
 const MAP_SIZE := Vector2i(48, 48)
-const SPRITE_OFFSET := Vector2(-32, -48) # 64x64 sprites: ground point at (32, 48)
+const SPRITE_OFFSET := Vector2(-32, -64) # 64x80 vegetation: ground point at (32, 64)
 const BLD_OFFSET := Vector2(-32, -80) # 64x96 buildings: ground point at (32, 80)
-const PROP_OFFSET := Vector2(-16, -26) # 32x32 props: ground point at (16, 26)
+const PROP_OFFSET := Vector2(-16, -34) # 32x40 props: ground point at (16, 34)
 const VILLAGER_OFFSET := Vector2(-8, -15) # 16x16 villagers: feet at (8, 15)
 const NONE := Vector2i(-1, -1)
 
@@ -584,8 +584,8 @@ func _place_tree(c: Vector2i, kind: Veg, saved := {}) -> void:
 	var shadow := 0.75
 	if kind in [Veg.BUSH, Veg.STUMP, Veg.PUMPKINS]: shadow = 0.5
 	elif kind == Veg.ROCKS: shadow = 0.8
-	var s := _make_sprite(tex, Rect2(slot * 64, 0, 64, 64), SPRITE_OFFSET, c, nudge, shadow)
-	s.flip_h = kind != Veg.PINE and rng.randf() < 0.3
+	var s := _make_sprite(tex, Rect2(slot * 64, 0, 64, 80), SPRITE_OFFSET, c, nudge, shadow)
+	s.flip_h = rng.randf() < 0.0 # one light for everything: never mirror
 	if saved.has("f"):
 		s.flip_h = bool(saved["f"])
 	if kind not in STILL_VEG:
@@ -599,12 +599,12 @@ func _place_prop(c: Vector2i, kind: Prop, toward: Vector2, saved := {}) -> void:
 	var nudge := (toward * 10.0 + Vector2(rng.randi_range(-3, 3), rng.randi_range(-2, 2))).round()
 	if saved.has("n"):
 		nudge = Vector2(saved["n"][0], saved["n"][1])
-	var s := _make_sprite(tex_props, Rect2(kind * 32, 0, 32, 32), PROP_OFFSET, c, nudge, 0.35)
+	var s := _make_sprite(tex_props, Rect2(kind * 32, 0, 32, 40), PROP_OFFSET, c, nudge, 0.35)
 	occupants[c] = {"type": "decor", "node": s, "kind": kind, "nudge": nudge}
 	if kind in [Prop.TORCH, Prop.CAMPFIRE]:
-		_add_embers(s, Vector2(0, -24) if kind == Prop.TORCH else Vector2(0, -12), 4 if kind == Prop.TORCH else 8)
+		_add_embers(s, Vector2(-1, -25) if kind == Prop.TORCH else Vector2(1, -16), 4 if kind == Prop.TORCH else 8)
 	if kind in [Prop.TORCH, Prop.CAMPFIRE, Prop.LANTERN]:
-		var flame := Vector2(0, -22) if kind == Prop.TORCH else (Vector2(0, -8) if kind == Prop.CAMPFIRE else Vector2(4, -20))
+		var flame := Vector2(-1, -22) if kind == Prop.TORCH else (Vector2(1, -13) if kind == Prop.CAMPFIRE else Vector2(3, -13))
 		_add_glow(s, flame, 0.7 if kind == Prop.CAMPFIRE else 0.5, "flame")
 		_add_glow(s, Vector2(0, 0), 2.2 if kind == Prop.CAMPFIRE else 1.6, "pool")
 	if saved.is_empty():
@@ -2200,7 +2200,7 @@ func _select_tool(t: Tool) -> void:
 		var pname: String = Prop.keys()[DECOR_CHOICES[decor_index]].capitalize()
 		lbl_hint.text = "Decor: %s  ·  click Decor again or press T for the next one" % pname
 		ghost.texture = tex_props
-		ghost.region_rect = Rect2(int(DECOR_CHOICES[decor_index]) * 32, 0, 32, 32)
+		ghost.region_rect = Rect2(int(DECOR_CHOICES[decor_index]) * 32, 0, 32, 40)
 		ghost.offset = PROP_OFFSET
 	if not unlocked.has(t):
 		lbl_hint.text = "Unlocks when %d villagers live in the valley" % TOOL_INFO[t]["unlock"]
