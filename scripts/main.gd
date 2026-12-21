@@ -74,7 +74,11 @@ const FOODS := ["bread", "fish"]
 const TICK_SECONDS := 1.0
 const TICKS_PER_DAY := 24 # economy day: food and bread timings
 const DAY_LENGTH := 240 # ticks in one visible day and night (4 minutes at 1x)
-const WINDOW_COLOURS := [Color("d39b3a"), Color("f3d27a"), Color("f6a23a"), Color("ffe08a"), Color("e0612a")]
+## Window glass (2b2c44, 4f5f86) is dark by day; it and these lamp and fire colours light up at night.
+const WINDOW_COLOURS := [Color("d39b3a"), Color("f3d27a"), Color("f6a23a"), Color("ffe08a"), Color("e0612a"), Color("2b2c44"), Color("4f5f86")]
+## Chimney tops from the ground point: huts by variant, then houses by sheet slot.
+const HUT_SMOKE := [Vector2(-3, -43), Vector2(10, -35), Vector2(-3, -43), Vector2(10, -36)]
+const HOUSE_SMOKE := [Vector2(13, -39), Vector2(-3, -49), Vector2(-2, -60), Vector2(-1, -61)]
 const WALK_SPEED := 26.0 # px per second at 1x
 const WELL_RANGE := 6.0
 const OUTPUT_CAP := 6
@@ -880,8 +884,8 @@ func _add_building(c: Vector2i, kind: String, with_fx: bool, variant := -1) -> D
 	if variant >= 0:
 		o["variant"] = variant
 	if kind == "hut":
-		s = _make_sprite(tex_huts, Rect2(int(o["variant"]) * 64, 0, 64, 64), SPRITE_OFFSET, c, Vector2.ZERO, 1.05)
-		o["smoke"] = _make_smoke(s, SPRITE_OFFSET + Vector2(19, 0))
+		s = _make_sprite(tex_huts, Rect2(int(o["variant"]) * 64, 0, 64, 96), BLD_OFFSET, c, Vector2.ZERO, 1.05)
+		o["smoke"] = _make_smoke(s, HUT_SMOKE[int(o["variant"])])
 	else:
 		s = _make_sprite(_bld_tex(kind), Rect2(int(d["slot"]) * 64, 0, 64, 96), BLD_OFFSET, c, Vector2.ZERO, 1.1)
 	o["node"] = s
@@ -993,7 +997,7 @@ func _set_house_look(o: Dictionary) -> void:
 	win.texture = emit_tex[tex_houses]
 	win.region_rect = s.region_rect
 	win.offset = s.offset
-	(o["smoke"] as CPUParticles2D).position = Vector2(-13, -55) if o["level"] == 2 else Vector2(-16, -71)
+	(o["smoke"] as CPUParticles2D).position = HOUSE_SMOKE[slot]
 
 
 func _market_near(c: Vector2i) -> bool:
@@ -2201,8 +2205,8 @@ func _select_tool(t: Tool) -> void:
 	var bld: String = TOOL_INFO[t].get("bld", "")
 	if bld == "hut":
 		ghost.texture = tex_huts
-		ghost.region_rect = Rect2(0, 0, 64, 64)
-		ghost.offset = SPRITE_OFFSET
+		ghost.region_rect = Rect2(0, 0, 64, 96)
+		ghost.offset = BLD_OFFSET
 	elif bld != "":
 		ghost.texture = _bld_tex(bld)
 		ghost.region_rect = Rect2(int(BLD[bld]["slot"]) * 64, 0, 64, 96)
